@@ -70,15 +70,16 @@ class RenewalQuote:
     selected_traffic_limit: int | None
     total_gb: int
     new_full_price_rub: int
-    credit_rub: int
-    net_cost_rub: int
-    refund_to_balance_rub: int
+    credit_rub: float
+    net_cost_rub: float
+    refund_to_balance_rub: float
     new_expiry_ms: int
     coupon_id: int | None = None
     applied_coupon_code: str | None = None
     credit_days: int = 0
-    credit_value_rub: int = 0
+    credit_value_rub: float = 0
     keeps_period: bool = False
+    surplus_rub: float = 0
     carried_addons_rub: int = 0
     carried_device_limit: int | None = None
     carried_traffic_limit: int | None = None
@@ -281,29 +282,25 @@ async def calculate_renewal_pricing(
 _DAY_MS = 86_400_000
 
 
-async def compute_remaining_credit(
-    session: AsyncSession,
-    *,
-    now_ms: int,
-    current_expiry_ms: int,
-    current_tariff_id: int | None,
+def recalc_to_pay(new_price_rub: float, remaining_rub: float) -> tuple[float, float]:
+    """Перерасчёт: остаток текущей подписки вычитается из цены нового тарифа.
+
+    Возвращает (к оплате, излишек). Излишек — остаток сверх цены нового тарифа;
+    на баланс он не возвращается.
+    """
+    to_pay = round(max(0.0, float(new_price_rub) - float(remaining_rub)), 2)
+    surplus = round(max(0.0, float(remaining_rub) - float(new_price_rub)), 2)
+    return to_pay, surplus
+
+
+def current_config_price_rub(
+    old_tariff: dict,
     current_selected_device: int | None,
     current_selected_traffic: int | None,
     current_device_limit: int | None = None,
     current_traffic_limit: int | None = None,
 ) -> float:
-    """Стоимость остатка текущей конфигурации в рублях."""
-    if current_tariff_id is None:
-        return 0.0
-    remaining_ms = max(0, int(current_expiry_ms) - int(now_ms))
-    if remaining_ms <= 0:
-        return 0.0
-    old_tariff = await get_tariff_by_id(session, int(current_tariff_id))
-    if not old_tariff:
-        return 0.0
-    old_duration = int(old_tariff.get("duration_days") or 0)
-    if old_duration <= 0:
-        return 0.0
+    """Цена периода текущей конфигурации ключа: тариф, выбранные опции и докупки."""
     from services.tariffs import calculate_config_price
 
     old_price = float(
@@ -333,8 +330,46 @@ async def compute_remaining_credit(
         current_traffic_limit,
         include_disabled=True,
     )
-    remaining_days = remaining_ms / _DAY_MS
-    return round(remaining_days * (old_price / old_duration), 2)
+    return old_price
+
+
+async def compute_remaining_credit(
+    session: AsyncSession,
+    *,
+    now_ms: int,
+    current_expiry_ms: int,
+    current_tariff_id: int | None,
+    current_selected_device: int | None,
+    current_selected_traffic: int | None,
+    current_device_limit: int | None = None,
+    current_traffic_limit: int | None = None,
+) -> float:
+    """Стоимость неиспользованного остатка текущей конфигурации в рублях, до копеек.
+
+    Остаток считается по времени до миллисекунды, цена — как у экрана продления; пробный и
+    бесплатный ключ дают 0.
+    """
+    if current_tariff_id is None:
+        return 0.0
+    remaining_ms = max(0, int(current_expiry_ms) - int(now_ms))
+    if remaining_ms <= 0:
+        return 0.0
+    old_tariff = await get_tariff_by_id(session, int(current_tariff_id))
+    if not old_tariff or (old_tariff.get("group_code") or "").strip() == "trial":
+        return 0.0
+    old_duration = int(old_tariff.get("duration_days") or 0)
+    if old_duration <= 0:
+        return 0.0
+    old_price = current_config_price_rub(
+        old_tariff,
+        current_selected_device,
+        current_selected_traffic,
+        current_device_limit,
+        current_traffic_limit,
+    )
+    if old_price <= 0:
+        return 0.0
+    return round(remaining_ms * old_price / (old_duration * _DAY_MS), 2)
 
 
 async def _is_trial_tariff(session: AsyncSession, tariff_id: int | None) -> bool:
@@ -506,19 +541,15 @@ async def compute_renewal_quote(
             carried_traffic_limit=pricing.carried_traffic_limit,
         )
 
-    credit = int(
-        round(
-            await compute_remaining_credit(
-                session,
-                now_ms=now_ms,
-                current_expiry_ms=current_expiry_ms,
-                current_tariff_id=current_tariff_id,
-                current_selected_device=current_selected_device,
-                current_selected_traffic=current_selected_traffic,
-                current_device_limit=current_device_limit,
-                current_traffic_limit=current_traffic_limit,
-            )
-        )
+    credit = await compute_remaining_credit(
+        session,
+        now_ms=now_ms,
+        current_expiry_ms=current_expiry_ms,
+        current_tariff_id=current_tariff_id,
+        current_selected_device=current_selected_device,
+        current_selected_traffic=current_selected_traffic,
+        current_device_limit=current_device_limit,
+        current_traffic_limit=current_traffic_limit,
     )
     from core.bootstrap import MODES_CONFIG
 
@@ -528,8 +559,8 @@ async def compute_renewal_quote(
     remaining_ms = max(0, int(current_expiry_ms) - int(now_ms))
     if keep_period and remaining_ms > 0 and duration_days > 0:
         remaining_days = remaining_ms / _DAY_MS
-        cost_for_remaining = int(round(full_price * remaining_days / duration_days))
-        net_cost = cost_for_remaining - credit
+        cost_for_remaining = round(full_price * remaining_days / duration_days, 2)
+        net_cost, surplus = recalc_to_pay(cost_for_remaining, credit)
         return RenewalQuote(
             is_switch=True,
             duration_days=duration_days,
@@ -539,12 +570,13 @@ async def compute_renewal_quote(
             new_full_price_rub=full_price,
             credit_rub=credit,
             net_cost_rub=net_cost,
-            refund_to_balance_rub=max(0, -net_cost),
+            refund_to_balance_rub=0,
             new_expiry_ms=int(current_expiry_ms),
             coupon_id=pricing.coupon_id,
             applied_coupon_code=pricing.applied_coupon_code,
             credit_value_rub=credit,
             keeps_period=True,
+            surplus_rub=surplus,
         )
 
     credit_as_days = bool(MODES_CONFIG.get("RENEWAL_CREDIT_AS_DAYS", False))
@@ -568,7 +600,8 @@ async def compute_renewal_quote(
                 credit_value_rub=credit,
             )
 
-    net_cost = full_price - credit
+    # Перерасчёт: остаток вычитается из цены нового тарифа, излишек на баланс не возвращается.
+    net_cost, surplus = recalc_to_pay(full_price, credit)
 
     return RenewalQuote(
         is_switch=True,
@@ -579,11 +612,12 @@ async def compute_renewal_quote(
         new_full_price_rub=full_price,
         credit_rub=credit,
         net_cost_rub=net_cost,
-        refund_to_balance_rub=max(0, -net_cost),
+        refund_to_balance_rub=0,
         new_expiry_ms=new_expiry,
         coupon_id=pricing.coupon_id,
         applied_coupon_code=pricing.applied_coupon_code,
         credit_value_rub=credit,
+        surplus_rub=surplus,
     )
 
 

@@ -408,7 +408,7 @@ async def redeem_gift(
     if billing_user_id is None:
         billing_user_id = await idb.ensure_billing_user_for_identity(session, identity)
     try:
-        result = await service_redeem_gift(session, body.gift_code, billing_user_id)
+        result = await service_redeem_gift(session, body.gift_code, billing_user_id, choice=body.choice)
     except ValidationError as e:
         logger.warning("[Site:Pay] Подарок {} активировать нельзя: {}", body.gift_code, e)
         raise HTTPException(status_code=400, detail=str(e)) from None
@@ -419,9 +419,10 @@ async def redeem_gift(
         logger.exception("[Site:Pay] Активация подарка {} сорвалась", body.gift_code)
         raise HTTPException(status_code=500, detail="Не удалось активировать подарок") from None
     logger.info(
-        "[Site:Pay] Клиент {} активировал подарок {}: тариф {}, {} дн.",
+        "[Site:Pay] Клиент {} подарок {} — {}: тариф {}, {} дн.",
         billing_user_id,
         body.gift_code,
+        result.state,
         result.tariff_id,
         result.duration_days,
     )
@@ -431,6 +432,9 @@ async def redeem_gift(
         gift_id=result.gift_id,
         tariff_id=result.tariff_id,
         duration_days=result.duration_days,
+        state=result.state,
+        client_id=result.client_id,
+        options=result.options,
     )
 
 

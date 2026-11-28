@@ -288,7 +288,7 @@ export const DEFAULT_SUBSCRIPTION_FORMS: Record<string, PackForm> = {
         { kind: "text", key: "switchCreditLine", label: { ru: "Строка про остаток", en: "Credit line" }, placeholder: "Неиспользованный остаток", multiline: true },
         { kind: "text", key: "switchCreditDaysLine", label: { ru: "Строка про остаток в днях", en: "Credit days line" }, placeholder: "Неиспользованный остаток — {credit}", multiline: true },
         { kind: "text", key: "switchKeepPeriodLine", label: { ru: "Срок сохраняется", en: "Period kept line" }, placeholder: "Срок подписки сохранится", multiline: true },
-        { kind: "text", key: "switchRefundLine", label: { ru: "Строка про возврат на баланс", en: "Refund line" }, placeholder: "Доплачивать не нужно", multiline: true },
+        { kind: "text", key: "switchRefundLine", label: { ru: "Строка «доплаты нет, излишек не возвращается»", en: "No-pay line, surplus is not refunded" }, placeholder: "Доплачивать не нужно", multiline: true },
         { kind: "text", key: "switchDoneTitle", label: { ru: "Готово: заголовок", en: "Done title" }, placeholder: "Тариф изменён ✅" },
         { kind: "text", key: "switchDoneCreditLine", label: { ru: "Готово: зачислено на баланс", en: "Done credit line" }, placeholder: "На баланс зачислено {credit} ₽", multiline: true },
         { kind: "text", key: "switchDoneButton", label: { ru: "Готово: кнопка", en: "Done button" }, placeholder: "Готово" },

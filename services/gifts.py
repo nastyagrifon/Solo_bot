@@ -38,12 +38,25 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 
+GIFT_CREATED = "created"
+GIFT_EXTENDED = "extended"
+GIFT_REPLACED = "replaced"
+GIFT_NEEDS_CHOICE = "needs_choice"
+CHOICE_REPLACE = "replace"
+CHOICE_EXTEND = "extend"
+_DAY_MS = 86_400_000
+
+
 @dataclass
 class GiftRedeemResult:
     message: str
     gift_id: str
     tariff_id: int
     duration_days: int
+    state: str = GIFT_CREATED
+    client_id: str | None = None
+    # При needs_choice: что даст каждый вариант — остаток, цена подарка, излишек, дни продления.
+    options: dict | None = None
 
 
 @dataclass
@@ -231,12 +244,141 @@ async def mark_gift_redeemed_if_complete(
         await mark_gift_fully_redeemed(session, gift.gift_id, recipient_user_id, recipient_tg_id)
 
 
+async def _gift_plan(session: AsyncSession, user_id: int, tariff: dict, gift, now_ms: int) -> dict | None:
+    """Куда ложится подарок: None — живых ключей нет, иначе ключ и варианты для него.
+
+    Та же конфигурация — правило продления `_is_same_config` (services/keys.py): та же группа и
+    подгруппа тарифа и те же итоговые лимиты устройств и трафика; срок тарифа не сравнивается.
+    """
+    from database import get_key_details, get_keys
+    from services.keys import (
+        _is_same_config,
+        compute_remaining_credit,
+        current_config_price_rub,
+        normalize_expiry_ms,
+        recalc_to_pay,
+    )
+    from services.tariffs import calculate_config_price
+
+    gift_dev = getattr(gift, "selected_device_limit", None)
+    gift_trf = getattr(gift, "selected_traffic_gb", None)
+    keys = await get_keys(session, UserId(user_id))
+    live = [k for k in keys if not k.is_frozen and normalize_expiry_ms(k.expiry_time) > now_ms]
+    # Несколько живых ключей: подарок ложится на ключ той же конфигурации, иначе на самый долгий.
+    live.sort(key=lambda k: normalize_expiry_ms(k.expiry_time), reverse=True)
+    plans = []
+    for key in live:
+        details = await get_key_details(session, key.email)
+        if not details:
+            continue
+        same = await _is_same_config(
+            session,
+            current_tariff_id=details.get("tariff_id"),
+            current_selected_device=details.get("selected_device_limit"),
+            current_selected_traffic=details.get("selected_traffic_limit"),
+            new_tariff_id=int(tariff["id"]),
+            new_selected_device=gift_dev,
+            new_selected_traffic=gift_trf,
+        )
+        plans.append({"key": details, "same": same})
+    if not plans:
+        return None
+    plan = next((p for p in plans if p["same"]), plans[0])
+    if plan["same"]:
+        return plan
+
+    details = plan["key"]
+    expiry_ms = normalize_expiry_ms(details.get("expiry_time"))
+    # Ценность подарка — цена его тарифа в выбранной конфигурации, как при покупке подарка.
+    gift_value = float(calculate_config_price(tariff, gift_dev, gift_trf))
+    remaining = await compute_remaining_credit(
+        session,
+        now_ms=now_ms,
+        current_expiry_ms=expiry_ms,
+        current_tariff_id=details.get("tariff_id"),
+        current_selected_device=details.get("selected_device_limit"),
+        current_selected_traffic=details.get("selected_traffic_limit"),
+        current_device_limit=details.get("current_device_limit"),
+        current_traffic_limit=details.get("current_traffic_limit"),
+    )
+    _, surplus = recalc_to_pay(gift_value, remaining)
+    current_tariff = await get_tariff_by_id(session, int(details["tariff_id"])) if details.get("tariff_id") else None
+    current_price = 0.0
+    if current_tariff and (current_tariff.get("group_code") or "").strip() != "trial":
+        current_price = current_config_price_rub(
+            current_tariff,
+            details.get("selected_device_limit"),
+            details.get("selected_traffic_limit"),
+            details.get("current_device_limit"),
+            details.get("current_traffic_limit"),
+        )
+    current_duration = int((current_tariff or {}).get("duration_days") or 0)
+    # Продлить текущий: ценность подарка переводится в срок текущего тарифа по цене его секунды.
+    extend_ms = int(gift_value * current_duration * _DAY_MS / current_price) if current_price > 0 else 0
+    plan["options"] = {
+        "client_id": details.get("client_id"),
+        "remaining_rub": remaining,
+        "gift_value_rub": round(gift_value, 2),
+        "surplus_rub": surplus,
+        "extend_ms": extend_ms,
+        "extend_days": round(extend_ms / _DAY_MS, 2),
+        "can_extend": extend_ms > 0,
+    }
+    return plan
+
+
+async def _apply_gift_to_key(
+    session: AsyncSession,
+    user_id: int,
+    details: dict,
+    *,
+    tariff_id: int,
+    new_expiry_ms: int,
+    selected_device_limit: int | None,
+    selected_traffic_limit: int | None,
+    carry_addons: bool,
+) -> None:
+    """Меняет срок и тариф живого ключа без списания: подарок оплачен отправителем при покупке."""
+    from services.keys import execute_renewal, renewal_key_snapshot
+    from services.tariffs.tariff_display import GB, get_effective_limits_for_key
+
+    _, traffic_bytes = await get_effective_limits_for_key(
+        session,
+        tariff_id=int(tariff_id),
+        selected_device_limit=selected_device_limit,
+        selected_traffic_gb=selected_traffic_limit,
+    )
+    await execute_renewal(
+        session=session,
+        billing_user_id=UserId(user_id),
+        client_id=details["client_id"],
+        key_email=details["email"],
+        key_server_id=details["server_id"],
+        tariff_id=int(tariff_id),
+        new_expiry_time=int(new_expiry_ms),
+        total_gb=int(traffic_bytes / GB) if traffic_bytes else 0,
+        cost=0,
+        selected_device_limit=selected_device_limit,
+        selected_traffic_limit=selected_traffic_limit,
+        expected_key_snapshot=renewal_key_snapshot(details),
+        carry_addons=carry_addons,
+    )
+
+
 async def redeem_gift(
     session: AsyncSession,
     gift_code: str,
     billing_user_ref: int,
+    choice: str | None = None,
 ) -> GiftRedeemResult:
-    """Активирует подарок и создаёт ключ для получателя."""
+    """Активирует подарок — единая точка для бота и сайта.
+
+    Нет живого ключа — новый ключ; живой ключ той же конфигурации — продлевается на срок подарка;
+    другой конфигурации — без choice возвращает needs_choice, с choice: replace — тариф ключа
+    меняется на подарочный (остаток текущей подписки вычитается из ценности подарка, на баланс
+    ничего), extend — ценность подарка переводится в дни текущего тарифа. Баланс отправителя
+    после покупки подарка не трогается.
+    """
     code = normalize_gift_code(gift_code)
     if not code:
         raise ValidationError("Укажите ссылку или код подарка")
@@ -270,6 +412,26 @@ async def redeem_gift(
         ):
             raise ValidationError("Этот подарок уже был использован")
 
+    tariff = await get_tariff_by_id(session, int(gift_info.tariff_id)) if gift_info.tariff_id else None
+    if not tariff:
+        raise NotFoundError("Тариф, связанный с подарком, не найден")
+    duration_days = int(tariff["duration_days"] or 0)
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    plan = await _gift_plan(session, wu.id, tariff, gift_info, now_ms)
+    options = (plan or {}).get("options")
+    if options and not options["can_extend"]:
+        choice = CHOICE_REPLACE  # текущий ключ пробный или бесплатный: продлевать нечем, остаток 0
+    if options and choice not in (CHOICE_REPLACE, CHOICE_EXTEND):
+        return GiftRedeemResult(
+            message="У вас уже есть подписка другого тарифа: заменить тариф подарком или продлить текущую?",
+            gift_id=gift_info.gift_id,
+            tariff_id=int(tariff["id"]),
+            duration_days=duration_days,
+            state=GIFT_NEEDS_CHOICE,
+            client_id=options["client_id"],
+            options=options,
+        )
+
     existing_referral = await get_referral_by_referred_id(session, UserId(wu.id))
     if not existing_referral and gift_info.sender_user_id:
         created_at = getattr(wu, "created_at", None)
@@ -298,29 +460,55 @@ async def redeem_gift(
 
     await update_trial(session, UserId(wu.id), 1)
 
-    tariff = await get_tariff_by_id(session, int(gift_info.tariff_id)) if gift_info.tariff_id else None
-    if not tariff:
-        raise NotFoundError("Тариф, связанный с подарком, не найден")
-
-    from services.keys import create_vpn_key_headless
-
-    duration_days = int(tariff["duration_days"] or 0)
-    expiry_time = datetime.now(timezone.utc) + timedelta(days=duration_days)
+    from services.keys import create_vpn_key_headless, normalize_expiry_ms
 
     selected_device_limit = getattr(gift_info, "selected_device_limit", None)
     selected_traffic_gb = getattr(gift_info, "selected_traffic_gb", None)
     selected_price_rub = getattr(gift_info, "selected_price_rub", None)
+    gift_dev = int(selected_device_limit) if selected_device_limit is not None else None
+    gift_trf = int(selected_traffic_gb) if selected_traffic_gb is not None else None
 
-    await create_vpn_key_headless(
-        session=session,
-        tg_id=UserId(wu.id),
-        expiry_time=expiry_time,
-        plan=int(tariff["id"]),
-        selected_device_limit=int(selected_device_limit) if selected_device_limit is not None else None,
-        selected_traffic_gb=int(selected_traffic_gb) if selected_traffic_gb is not None else None,
-        selected_price_rub=int(selected_price_rub) if selected_price_rub is not None else None,
-        skip_balance_charge=True,
-    )
+    state, client_id = GIFT_CREATED, None
+    if plan is None:
+        await create_vpn_key_headless(
+            session=session,
+            tg_id=UserId(wu.id),
+            expiry_time=datetime.now(timezone.utc) + timedelta(days=duration_days),
+            plan=int(tariff["id"]),
+            selected_device_limit=gift_dev,
+            selected_traffic_gb=gift_trf,
+            selected_price_rub=int(selected_price_rub) if selected_price_rub is not None else None,
+            skip_balance_charge=True,
+        )
+    else:
+        key = plan["key"]
+        client_id = key["client_id"]
+        expiry_ms = normalize_expiry_ms(key.get("expiry_time"))
+        if plan["same"] or choice == CHOICE_EXTEND:
+            state = GIFT_EXTENDED
+            extend_ms = duration_days * _DAY_MS if plan["same"] else options["extend_ms"]
+            await _apply_gift_to_key(
+                session,
+                wu.id,
+                key,
+                tariff_id=int(key["tariff_id"]),
+                new_expiry_ms=max(expiry_ms, now_ms) + extend_ms,
+                selected_device_limit=key.get("selected_device_limit"),
+                selected_traffic_limit=key.get("selected_traffic_limit"),
+                carry_addons=True,
+            )
+        else:
+            state = GIFT_REPLACED
+            await _apply_gift_to_key(
+                session,
+                wu.id,
+                key,
+                tariff_id=int(tariff["id"]),
+                new_expiry_ms=now_ms + duration_days * _DAY_MS,
+                selected_device_limit=gift_dev,
+                selected_traffic_limit=gift_trf,
+                carry_addons=False,
+            )
 
     await record_gift_usage(session, gift_info.gift_id, wu.id, wu.tg_id)
     await session.flush()
@@ -350,11 +538,19 @@ async def redeem_gift(
     except Exception as e:
         logger.warning("[Gifts] Ошибка отправки уведомления о подарке: {}", e)
 
+    messages = {
+        GIFT_CREATED: f"Подарок активирован — подписка на {duration_text}",
+        GIFT_EXTENDED: "Подарок активирован — текущая подписка продлена",
+        GIFT_REPLACED: f"Подарок активирован — тариф подписки заменён, срок {duration_text}",
+    }
     return GiftRedeemResult(
-        message=f"Подарок активирован — подписка на {duration_text}",
+        message=messages[state],
         gift_id=gift_info.gift_id,
         tariff_id=int(tariff["id"]),
         duration_days=duration_days,
+        state=state,
+        client_id=client_id,
+        options=options,
     )
 
 
