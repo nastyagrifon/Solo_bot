@@ -28,6 +28,9 @@ class TariffBase(BaseModel):
     traffic_step_rub: int | None = None
     traffic_overrides: dict[str, int] | None = None
 
+    superseded_by: int | None = None
+    no_successor: bool = False
+
 
 class TariffResponse(TariffBase):
     id: int
@@ -61,6 +64,9 @@ class TariffUpdate(BaseModel):
 
     traffic_step_rub: int | None = None
     traffic_overrides: dict[str, int] | None = None
+
+    superseded_by: int | None = None
+    no_successor: bool | None = None
 
     class Config:
         from_attributes = True

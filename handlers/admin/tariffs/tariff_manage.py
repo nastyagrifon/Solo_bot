@@ -10,12 +10,14 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy import delete, distinct, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import create_tariff
 from database.models import Gift, Key, Server, Tariff
 from filters.admin import IsAdminFilter
+from services.tariffs.successor import DEACTIVATE_NEEDS_CHOICE, successor_choice_error
 from settings.buttons import BACK
 
 from ..panel.headers import menu_text, quote, section
@@ -32,6 +34,10 @@ from .keyboard import (
 )
 from .tariff_states import TariffCreateState, TariffEditState
 from .tariff_utils import MAX_TARIFF_NAME_LENGTH, render_tariff_card, validate_tariff_name
+
+
+# shortcut: в выборе преемника не больше 90 тарифов (лимит кнопок Telegram — 100); больше — нужна пагинация.
+SUCCESSOR_PICK_LIMIT = 90
 
 
 @router.callback_query(AdminPanelCallback.filter(F.action == "tariffs"), IsAdminFilter())
@@ -715,7 +721,63 @@ async def toggle_tariff_status(callback: CallbackQuery, session: AsyncSession):
         await callback.message.edit_text(menu_text("Тарифы", "❌ Тариф не найден."))
         return
 
-    tariff.is_active = not tariff.is_active
+    if not tariff.is_active:
+        tariff.is_active = True
+        text, markup = render_tariff_card(tariff)
+        await callback.message.edit_text(text=menu_text("Тарифы", text), reply_markup=markup)
+        return
+
+    # Выключение без выбора преемника не делаем: ключи тарифа остались бы без пути продления.
+    candidates = (
+        (
+            await session.execute(
+                select(Tariff)
+                .where(Tariff.is_active.is_(True), Tariff.id != tariff_id)
+                .order_by(Tariff.group_code, Tariff.sort_order, Tariff.id)
+                .limit(SUCCESSOR_PICK_LIMIT)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    builder = InlineKeyboardBuilder()
+    for candidate in candidates:
+        builder.row(
+            InlineKeyboardButton(
+                text=f"{candidate.group_code} · {candidate.name} · {candidate.price_rub}₽",
+                callback_data=f"tariff_successor|{tariff_id}|{candidate.id}",
+            )
+        )
+    builder.row(InlineKeyboardButton(text="🚫 Нет преемника", callback_data=f"tariff_successor|{tariff_id}|0"))
+    builder.row(InlineKeyboardButton(text=BACK, callback_data=AdminTariffCallback(action=f"view|{tariff_id}").pack()))
+    await callback.message.edit_text(
+        text=menu_text("Тарифы", f"⛔ Отключение тарифа <b>{tariff.name}</b>", quote(DEACTIVATE_NEEDS_CHOICE)),
+        reply_markup=builder.as_markup(),
+    )
+
+
+@router.callback_query(F.data.startswith("tariff_successor|"), IsAdminFilter())
+async def deactivate_tariff_with_successor(callback: CallbackQuery, session: AsyncSession):
+    _, raw_id, raw_successor = callback.data.split("|")
+    tariff_id, successor_id = int(raw_id), int(raw_successor)
+
+    tariff = (await session.execute(select(Tariff).where(Tariff.id == tariff_id))).scalar_one_or_none()
+    if not tariff:
+        await callback.message.edit_text(menu_text("Тарифы", "❌ Тариф не найден."))
+        return
+
+    superseded_by = successor_id or None
+    error = await successor_choice_error(
+        session, tariff_id, is_active=False, superseded_by=superseded_by, no_successor=superseded_by is None
+    )
+    if error:
+        await callback.answer(error, show_alert=True)
+        return
+
+    tariff.is_active = False
+    tariff.superseded_by = superseded_by
+    tariff.no_successor = superseded_by is None
+    tariff.updated_at = datetime.utcnow()
 
     text, markup = render_tariff_card(tariff)
     await callback.message.edit_text(text=menu_text("Тарифы", text), reply_markup=markup)

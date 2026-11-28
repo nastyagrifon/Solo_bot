@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, String, UniqueConstraint, text
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -40,6 +40,12 @@ class Tariff(DictLikeMixin, Base):
 
     traffic_step_rub = Column(Integer, nullable=True)
     traffic_overrides = Column(JSONB, nullable=True)
+
+    # Отключённый тариф продлевается на преемника; NULL и no_successor=false — выбор ещё не сделан.
+    superseded_by = Column(
+        Integer, ForeignKey("tariffs.id", name="fk_tariffs_superseded_by", ondelete="SET NULL"), nullable=True
+    )
+    no_successor = Column(Boolean, nullable=False, server_default="false")
 
 
 class TariffSubgroupSetting(DictLikeMixin, Base):
