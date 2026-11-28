@@ -326,6 +326,20 @@ class AdminRefuse(Base):
         self.assertEqual((orm.is_active, orm.superseded_by), (True, 2))
 
 
+def pricing_for(tariff_id, selected_device_limit=None, selected_traffic_limit=None):
+    """Заглушка calculate_renewal_pricing: цена конфигуратора тарифа, без докупок."""
+    tariff = TARIFFS[int(tariff_id)]
+    if "pricing" in M and tariff.get("configurable"):
+        price = M["pricing"].calculate_config_price(tariff, selected_device_limit, selected_traffic_limit)
+    else:
+        price = tariff["price_rub"]
+    return types.SimpleNamespace(
+        final_price_rub=price, selected_device_limit=selected_device_limit,
+        selected_traffic_limit=selected_traffic_limit, carried_device_limit=None, carried_traffic_limit=None,
+        coupon_id=None,
+    )
+
+
 class AutoRenew(Base):
     def renew(self):
         mod = M["auto"]
@@ -341,7 +355,8 @@ class AutoRenew(Base):
             update_key_expiry=_rec("expiry"), update_key_tariff=_rec("update_key_tariff"),
             add_notification=_rec("notif"), renew_key_in_cluster=_rec("panel", True),
             resolve_key_operation_owner=_rec("owner", 7), get_effective_limits_for_key=_rec("limits", (3, 0)),
-            resolve_price_to_charge=_rec("price", lambda s, d: TARIFFS[d["tariff_id"]]["price_rub"]),
+            calculate_renewal_pricing=_rec("price", lambda s, owner, email, tid, **kw: pricing_for(tid, **kw)),
+            record_subscription_event=_rec("event"), mark_coupon_used=_rec("coupon_used"),
         )
         for name, fn in stubs.items():
             setattr(mod, name, fn)
@@ -352,8 +367,8 @@ class AutoRenew(Base):
         result = self.renew()
         self.assertEqual(result.status, M["auto"].RenewalStatus.SUCCESS)
         price_call = self.names("price")[0]
-        self.assertEqual(price_call[1][1]["tariff_id"], 2)
-        self.assertIsNone(price_call[1][1]["selected_device_limit"], "опции старого тарифа ушли на преемника")
+        self.assertEqual(price_call[1][3], 2)
+        self.assertIsNone(price_call[2]["selected_device_limit"], "опции старого тарифа ушли на преемника")
         self.assertEqual(self.names("update_balance")[0][1][2], -300)
         self.assertEqual(self.names("update_key_tariff")[0][1][2], 2)
 
@@ -524,7 +539,9 @@ class SuccessorKeepsDevices(Base):
             update_key_expiry=_rec("expiry"), update_key_tariff=_rec("update_key_tariff"),
             add_notification=_rec("notif"), renew_key_in_cluster=_rec("panel", True),
             resolve_key_operation_owner=_rec("owner", 7), get_effective_limits_for_key=_rec("limits", (3, 0)),
-            resolve_price_to_charge=M["display"].resolve_price_to_charge, update=lambda model: Stmt(),
+            calculate_renewal_pricing=_rec("price", lambda s, owner, email, tid, **kw: pricing_for(tid, **kw)),
+            record_subscription_event=_rec("event"), mark_coupon_used=_rec("coupon_used"),
+            update=lambda model: Stmt(),
         ).items():
             setattr(mod, name, fn)
         ctx = types.SimpleNamespace(session=FakeSession(), get_tariff=lambda tid: dict(TARIFFS[tid]))

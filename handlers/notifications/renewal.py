@@ -17,8 +17,10 @@ from database import (
     update_key_tariff,
 )
 from database.access.resolution import UserId
+from database.coupons import mark_coupon_used
 from database.keys import lock_owned_key_for_operation, resolve_current_key_owner, resolve_key_operation_owner
 from database.models import Key
+from database.subscription_events import record_subscription_event
 from database.tariffs import check_tariff_exists, get_tariff_by_id, get_tariffs_for_cluster
 from handlers.notifications.context import NotificationContext
 from hooks.hooks import run_hooks
@@ -26,7 +28,9 @@ from logger import logger
 from middlewares.session import operation_session
 from services.operations import renew_key_in_cluster
 from services.tariffs.successor import resolve_renewal_tariff, successor_selection
-from services.tariffs.tariff_display import GB, get_effective_limits_for_key, resolve_price_to_charge
+from services.errors import ServiceError
+from services.keys import calculate_renewal_pricing
+from services.tariffs.tariff_display import GB, get_effective_limits_for_key
 
 
 class RenewalStatus(Enum):
@@ -99,25 +103,29 @@ async def try_auto_renew(ctx: NotificationContext, key) -> RenewalResult:
 
     balance = await get_balance(ctx.session, owner_ref, exact=True)
 
-    # На преемнике устройства и трафик ключа переносятся в выбор конфигуратора преемника (successor_selection).
+    # На преемнике устройства и трафик ключа переносятся в выбор конфигуратора преемника (successor_selection);
+    # на своём тарифе выбор не задаётся — берётся из ключа, как при ручном продлении.
     on_successor = current_tariff.get("id") != tariff_id
+    successor_device = successor_traffic = None
     if on_successor:
-        selected_device_limit, selected_traffic_limit = await successor_selection(ctx.session, key, current_tariff)
-    else:
-        selected_device_limit = getattr(key, "selected_device_limit", None)
-        selected_traffic_limit = getattr(key, "selected_traffic_limit", None)
+        successor_device, successor_traffic = await successor_selection(ctx.session, key, current_tariff)
 
-    renewal_cost = await resolve_price_to_charge(
-        ctx.session,
-        {
-            "tariff_id": current_tariff.get("id"),
-            "selected_device_limit": selected_device_limit,
-            "selected_traffic_limit": selected_traffic_limit,
-            "selected_price_rub": None,
-        },
-    )
+    # Цена — та же функция, что у ручного продления: конфигурация, перенесённые докупки, закреплённый купон.
+    try:
+        pricing = await calculate_renewal_pricing(
+            ctx.session,
+            owner_ref,
+            email,
+            int(current_tariff["id"]),
+            selected_device_limit=successor_device,
+            selected_traffic_limit=successor_traffic,
+        )
+    except ServiceError as error:
+        logger.warning(f"[RENEW] {email}: цена продления не посчитана: {error.message}")
+        return RenewalResult(RenewalStatus.NO_BALANCE)
+    renewal_cost = pricing.final_price_rub
 
-    if renewal_cost is None or balance < renewal_cost:
+    if balance < renewal_cost:
         return RenewalResult(RenewalStatus.NO_BALANCE)
 
     client_id = key.client_id
@@ -131,13 +139,21 @@ async def try_auto_renew(ctx: NotificationContext, key) -> RenewalResult:
     }
     duration_days = current_tariff["duration_days"]
 
-    selected_traffic_gb = int(selected_traffic_limit) if selected_traffic_limit is not None else None
+    selected_device_limit = pricing.selected_device_limit
+    selected_traffic_limit = pricing.selected_traffic_limit
+    # Докупленное переносится, как в execute_renewal: текущий лимит = выбранный + перенесённое.
+    current_device_limit = (
+        pricing.carried_device_limit if pricing.carried_device_limit is not None else selected_device_limit
+    )
+    current_traffic_limit = (
+        pricing.carried_traffic_limit if pricing.carried_traffic_limit is not None else selected_traffic_limit
+    )
 
     device_limit_effective, traffic_limit_bytes_effective = await get_effective_limits_for_key(
         session=ctx.session,
         tariff_id=int(current_tariff["id"]),
-        selected_device_limit=int(selected_device_limit) if selected_device_limit is not None else None,
-        selected_traffic_gb=selected_traffic_gb,
+        selected_device_limit=current_device_limit,
+        selected_traffic_gb=current_traffic_limit,
     )
     traffic_limit_gb = int(traffic_limit_bytes_effective / GB) if traffic_limit_bytes_effective else 0
 
@@ -159,8 +175,8 @@ async def try_auto_renew(ctx: NotificationContext, key) -> RenewalResult:
         update(Key)
         .where(Key.user_id == owner_ref, Key.client_id == client_id)
         .values(
-            current_device_limit=selected_device_limit,
-            current_traffic_limit=selected_traffic_limit,
+            current_device_limit=current_device_limit,
+            current_traffic_limit=current_traffic_limit,
             selected_device_limit=selected_device_limit,
             selected_traffic_limit=selected_traffic_limit,
             selected_price_rub=renewal_cost,
@@ -203,8 +219,21 @@ async def try_auto_renew(ctx: NotificationContext, key) -> RenewalResult:
     current_owner = await resolve_key_operation_owner(ctx.session, owner_ref, client_id, email)
     if current_owner is None:
         raise ValueError("Владелец продлённого ключа изменился")
-    await update_key_expiry(
-        ctx.session, client_id, new_expiry_time, price_rub=float(renewal_cost), user_id=current_owner
+    await update_key_expiry(ctx.session, client_id, new_expiry_time, record_event=False, user_id=current_owner)
+    if pricing.coupon_id is not None:
+        await mark_coupon_used(ctx.session, pricing.coupon_id, current_owner)
+    await record_subscription_event(
+        ctx.session,
+        event_type="renewed",
+        user_id=int(current_owner),
+        tg_id=tg_id,
+        client_id=client_id,
+        tariff_id=int(current_tariff["id"]),
+        server_id=server_id,
+        price_rub=float(renewal_cost),
+        duration_days=int(duration_days),
+        expiry_time=new_expiry_time,
+        source="autorenew",
     )
 
     return RenewalResult(RenewalStatus.SUCCESS, current_tariff, new_expiry_time)
