@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -370,6 +372,8 @@ class MyGiftsResponse(BaseModel):
 
 class GiftRedeemRequest(BaseModel):
     gift_code: str = Field(..., min_length=1)
+    # Ответ на state=needs_choice: replace — заменить тариф подарком, extend — продлить текущую подписку.
+    choice: Literal["replace", "extend"] | None = None
 
 
 class GiftRedeemResponse(BaseModel):
@@ -378,6 +382,10 @@ class GiftRedeemResponse(BaseModel):
     gift_id: str = ""
     tariff_id: int = 0
     duration_days: int = 0
+    # created | extended | replaced | needs_choice; при needs_choice ничего не изменено, options — варианты.
+    state: str = "created"
+    client_id: str | None = None
+    options: dict | None = None
 
 
 class ReferralApplyRequest(BaseModel):
