@@ -55,6 +55,7 @@ def setUpModule():
     sc.stub("database.tariffs", get_tariff_by_id=fake_tariff)
     sc.stub("services.coupons", resolve_percent_coupon=sc.rec(
         "coupon", lambda s=None, **kw: (kw["base_price_rub"], 0, None, None)))
+    sc.load("services.tariffs.successor", "services/tariffs/successor.py")
     M["keys"] = keys = sc.load("services.keys", "services/keys.py")
     M["addons"] = sc.load("services.addons", "services/addons.py")
 
@@ -209,6 +210,44 @@ class EventAndGuards(Base):
         result = self.autorenew(self.make_key(78, 1, 3))
         self.assertEqual(result.status, M["auto"].RenewalStatus.FORBIDDEN_TARIFF)
         self.assertEqual(sc.called("update_balance"), [])
+
+
+class SuccessorAndAddonsTogether(Base):
+    """Автопродление на преемника переносит устройства ключа, на своём тарифе — докупку; цена одна функция."""
+
+    def setUp(self):
+        super().setUp()
+        # business 36: 365 дней, 3 устройства в тарифе, отключён → преемник 93 (1–10 устройств, +1010 ₽).
+        TARIFFS[36] = {"id": 36, "name": "36", "group_code": "business", "subgroup_title": None, "price_rub": 1799,
+                       "duration_days": 365, "device_limit": 3, "traffic_limit": None, "configurable": False,
+                       "is_active": False, "superseded_by": 93, "no_successor": False}
+        TARIFFS[93] = {"id": 93, "name": "93", "group_code": "business2", "subgroup_title": None, "price_rub": 2335,
+                       "duration_days": 365, "device_limit": 1, "traffic_limit": None, "configurable": True,
+                       "device_options": list(range(1, 11)), "device_step_rub": 1010, "is_active": True}
+
+    def test_key_on_36_renews_on_93_with_three_devices(self):
+        key = self.make_key(36, None, None)
+        result = self.autorenew(key)
+        self.assertEqual(result.status, M["auto"].RenewalStatus.SUCCESS)
+        self.assertEqual(result.tariff["id"], 93)
+        self.assertEqual(self.charged(), 4355)  # 2335 + 2 × 1010
+        self.assertEqual(self.written_limits(), 3)
+        self.assertEqual(
+            (self.key_values["selected_device_limit"], self.key_values["current_device_limit"]), (3, 3)
+        )
+        self.assertEqual(sc.called("tariff")[0][1][2], 93)
+        events = sc.called("event")
+        self.assertEqual((len(events), events[0][2]["price_rub"], events[0][2]["source"]), (1, 4355.0, "autorenew"))
+
+    def test_key_on_78_keeps_bought_devices(self):
+        result = self.autorenew(self.make_key(78, 1, 3))
+        self.assertEqual(result.status, M["auto"].RenewalStatus.SUCCESS)
+        self.assertEqual(self.charged(), 427)
+        self.assertEqual(self.written_limits(), 3)
+        self.assertEqual(
+            (self.key_values["selected_device_limit"], self.key_values["current_device_limit"]), (1, 3)
+        )
+        self.assertEqual(len(sc.called("event")), 1)
 
 
 if __name__ == "__main__":
