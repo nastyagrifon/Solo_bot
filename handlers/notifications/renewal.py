@@ -21,7 +21,7 @@ from database.coupons import mark_coupon_used
 from database.keys import lock_owned_key_for_operation, resolve_current_key_owner, resolve_key_operation_owner
 from database.models import Key
 from database.subscription_events import record_subscription_event
-from database.tariffs import check_tariff_exists, get_tariff_by_id, get_tariffs_for_cluster
+from database.tariffs import get_tariff_by_id, get_tariffs_for_cluster
 from handlers.notifications.context import NotificationContext
 from hooks.hooks import run_hooks
 from logger import logger
@@ -80,7 +80,7 @@ async def try_auto_renew(ctx: NotificationContext, key) -> RenewalResult:
     current_tariff = None
     if tariff_id:
         current_tariff = ctx.get_tariff(tariff_id)
-        if not current_tariff and await check_tariff_exists(ctx.session, tariff_id):
+        if not current_tariff:  # отключённый тоже: дальше resolve_renewal_tariff ищет преемника
             current_tariff = await get_tariff_by_id(ctx.session, tariff_id)
 
     if not current_tariff:

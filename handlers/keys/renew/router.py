@@ -15,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.bootstrap import NOTIFICATIONS_CONFIG
 from core.settings.tariffs_config import normalize_tariff_config
 from database import (
-    check_tariff_exists,
     get_balance,
     get_key_by_server,
     get_key_details,
@@ -70,9 +69,11 @@ moscow_tz = pytz.timezone("Europe/Moscow")
 
 async def _renewal_tariff(session: AsyncSession, tariff_id) -> dict | None:
     """Тариф, на который продлевается ключ: свой, преемник отключённого или None (группа сервера)."""
-    if not tariff_id or not await check_tariff_exists(session, tariff_id):
+    # Отключённый тариф тоже ищем: check_tariff_exists видит только активные и прятал преемника.
+    tariff = await get_tariff_by_id(session, tariff_id) if tariff_id else None
+    if not tariff:
         return None
-    return await resolve_renewal_tariff(session, await get_tariff_by_id(session, tariff_id))
+    return await resolve_renewal_tariff(session, tariff)
 
 
 @router.callback_query(F.data.startswith("renew_key|"), flags={"popup": True})

@@ -360,8 +360,17 @@ class AutoRenew(Base):
         )
         for name, fn in stubs.items():
             setattr(mod, name, fn)
-        ctx = types.SimpleNamespace(session=FakeSession(), get_tariff=lambda tid: dict(TARIFFS[tid]))
+        preload = (lambda tid: dict(TARIFFS[tid])) if self.preloaded else (lambda tid: None)
+        ctx = types.SimpleNamespace(session=FakeSession(), get_tariff=preload)
         return run(mod.try_auto_renew(ctx, key))
+
+    preloaded = True
+
+    def test_successor_without_preload(self):
+        # Без предзагрузки тариф берётся из базы и выключенным — иначе преемник не находится.
+        self.preloaded = False
+        self.assertEqual(self.renew().status, M["auto"].RenewalStatus.SUCCESS)
+        self.assertEqual(self.names("update_key_tariff")[0][1][2], 2)
 
     def test_charges_successor_price_same_function(self):
         result = self.renew()
@@ -387,7 +396,8 @@ class BotRenew(Base):
         stubs = dict(
             resolve_key=_rec("rk", types.SimpleNamespace(email="k1", user_id=7, client_id="c1")),
             get_key_details=_rec("kd", record), key_owned_by_user=lambda r, u: True,
-            check_tariff_exists=_rec("exists", True), process_renewal_forbidden_groups=_rec("fg", []),
+            check_tariff_exists=_rec("exists", lambda s, tid: TARIFFS[int(tid)].get("is_active") is not False),
+            process_renewal_forbidden_groups=_rec("fg", []),
             check_hot_lead_discount=_rec("hot", {"available": False}),
             check_cold_lead_discount=_rec("cold", {"available": False}),
             process_purchase_tariff_group_override=_rec("ovr", None),
