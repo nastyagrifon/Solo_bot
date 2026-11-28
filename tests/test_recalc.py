@@ -33,9 +33,14 @@ async def fake_tariff(session, tid):
 
 
 def config_price(tariff, selected_device_limit=None, selected_traffic_gb=None):
-    """Цена как у конфигуратора: база + 99 ₽ за каждое устройство сверх одного."""
+    """Цена как у конфигуратора: база + шаг (по умолчанию 99 ₽) за каждое устройство сверх одного.
+
+    Неконфигурируемый тариф стоит свою цену при любом числе устройств, как в calculate_config_price.
+    """
+    if not tariff.get("configurable"):
+        return tariff["price_rub"]
     devices = selected_device_limit or tariff.get("device_limit") or 1
-    return tariff["price_rub"] + 99 * (int(devices) - 1)
+    return tariff["price_rub"] + int(tariff.get("device_step_rub", 99)) * (int(devices) - 1)
 
 
 def setUpModule():
@@ -47,6 +52,11 @@ def setUpModule():
     sc.stub("services.addons", calc_carried_addons_price_rub=lambda *a, **k: 0)
     sc.stub("core.bootstrap", MODES_CONFIG=MODES)
     sc.stub("fastapi", HTTPException=sc.HTTPError)
+    # Сайт продлевает через преемника тарифа: модуль настоящий, тарифы — из TARIFFS.
+    sc.load("core.settings.tariffs_config", "core/settings/tariffs_config.py")
+    sc.stub("services.tariffs.tariff_display", GB=1 << 30)
+    sc.load("services.tariffs.pricing", "services/tariffs/pricing.py")
+    sc.load("services.tariffs.successor", "services/tariffs/successor.py")
     M["keys"] = sc.load("services.keys", "services/keys.py")
     M["keys"].get_tariff_by_id = fake_tariff
     sc.stub("settings.texts", RENEWAL_SWITCH_TEXT="{old} → {new}\n{credit}\n{pay}",
@@ -168,7 +178,7 @@ class BotScreen(Base):
 
 
 class SitePathSameAsBot(Base):
-    def preview(self, balance):
+    def preview(self, balance, *, key_tariff=50, days_left=10, body_tariff=78, body_devices=1):
         site, keys = M["site"], M["keys"]
         self.quote(tariff_id=78, days_left=20, devices=16, new_tariff_id=78, new_devices=1)  # ставит заглушки
         real_pricing = keys.calculate_renewal_pricing
@@ -182,13 +192,13 @@ class SitePathSameAsBot(Base):
         site.resolve_billing_user_id = sc.rec("billing", 7)
         site.autopay_terms_for_tariff = lambda *a: None
         site.ensure_allowed_config = lambda *a: None
-        db_key = types.SimpleNamespace(tariff_id=50, expiry_time=NOW_MS + 10 * DAY_MS, email="k1",
+        db_key = types.SimpleNamespace(tariff_id=key_tariff, expiry_time=NOW_MS + days_left * DAY_MS, email="k1",
                                        server_id="srv", is_frozen=False, selected_device_limit=None,
                                        selected_traffic_limit=None, current_device_limit=None,
                                        current_traffic_limit=None)
         TARIFFS[50]["group_code"] = TARIFFS[78]["group_code"]
-        body = types.SimpleNamespace(tariff_id=78, selected_device_limit=1, selected_traffic_limit=None,
-                                     coupon_code=None)
+        body = types.SimpleNamespace(tariff_id=body_tariff, selected_device_limit=body_devices,
+                                     selected_traffic_limit=None, coupon_code=None)
         site.datetime = types.SimpleNamespace(now=lambda tz=None: datetime.fromtimestamp(NOW_MS / 1000, tz=tz),
                                               fromtimestamp=datetime.fromtimestamp)
         return run(site.user_key_renew("c1", body, MagicMock(), force_web=False, preview=True,
@@ -205,6 +215,23 @@ class SitePathSameAsBot(Base):
     def test_kopecks_shortfall_rounds_up(self):
         resp = self.preview(balance=128.5)
         self.assertEqual(resp["required_amount_rub"], 1)
+
+    def test_disabled_tariff_renews_on_successor_with_devices_and_recalc(self):
+        # Ключ на отключённом 36 (365 дней, 1799 ₽, 3 устройства в тарифе, в ключе пусто), осталось 100 дней.
+        TARIFFS[36] = {"id": 36, "name": "36", "group_code": "business", "price_rub": 1799, "duration_days": 365,
+                       "device_limit": 3, "is_active": False, "superseded_by": 93, "no_successor": False}
+        # Преемник 93: конфигурируемый, 2335 ₽ за 1 устройство, +1010 ₽ за каждое следующее, 1–10.
+        TARIFFS[93] = {"id": 93, "name": "93", "group_code": "business2", "price_rub": 2335, "duration_days": 365,
+                       "device_limit": 1, "configurable": True, "device_options": list(range(1, 11)),
+                       "device_step_rub": 1010, "is_active": True}
+        resp = self.preview(balance=0, key_tariff=36, days_left=100, body_tariff=None, body_devices=None)
+        self.assertEqual(resp["tariff_id"], 93)
+        self.assertEqual(resp["new_device_limit"], 3, "устройства ключа не дошли до преемника")
+        remaining = round(100 * 1799 / 365, 2)  # 492.88: остаток текущего ключа по прайсу 36
+        self.assertEqual(resp["credit_to_balance_rub"], remaining)
+        self.assertEqual(resp["final_price_rub"], round(4355 - remaining, 2))  # 93 × 3 = 2335 + 2 × 1010
+        self.assertEqual((resp["refund_to_balance_rub"], resp["surplus_rub"]), (0, 0))
+        self.assertEqual(resp["required_amount_rub"], 3863)
 
 
 class Atomicity(Base):
