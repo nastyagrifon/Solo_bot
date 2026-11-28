@@ -35,7 +35,7 @@ from hooks.processors import (
 )
 from logger import logger
 from services.payments.currency_rates import format_for_user
-from services.tariffs.successor import resolve_renewal_tariff
+from services.tariffs.successor import resolve_renewal_tariff, successor_selection
 from settings.buttons import BACK, MAIN_MENU, PAYMENT
 from settings.config import DISCOUNT_ACTIVE_HOURS, USE_NEW_PAYMENT_FLOW
 from settings.texts import (
@@ -556,6 +556,12 @@ async def process_callback_renew_plan(callback_query: CallbackQuery, state: FSMC
 
             selected_devices_db = record.get("selected_device_limit")
             selected_traffic_db = record.get("selected_traffic_limit")
+            # Продление на преемника: конфигуратор открывается с устройствами и трафиком ключа.
+            successor_devices, successor_traffic = await successor_selection(session, record, tariff)
+            if successor_devices is not None:
+                selected_devices_db = successor_devices
+            if successor_traffic is not None:
+                selected_traffic_db = successor_traffic
 
             traffic_default = next(
                 (x for x in traffic_options_sorted if x != 0),

@@ -42,7 +42,7 @@ from services.tariffs import (
     filter_config_options,
 )
 from services.tariffs.cooldown import format_cooldown_left, get_tariff_cooldown_remaining
-from services.tariffs.successor import resolve_renewal_tariff
+from services.tariffs.successor import resolve_renewal_tariff, successor_selection
 from services.tariffs.visibility import is_tariff_visible_for
 from settings.config import TRIAL_TIME_DISABLE
 from settings.texts import TARIFF_COOLDOWN_MESSAGE
@@ -188,6 +188,11 @@ async def get_tariff_config_price(
     tariff = await resolve_renewal_tariff(session, await get_tariff_by_id(session, tariff_id))
     if not tariff:
         raise HTTPException(status_code=404, detail="Тариф не найден")
+    if selected_device_limit is None and selected_traffic_gb is None:
+        # Ключа здесь нет: в выбор преемника переходят устройства и трафик старого тарифа.
+        selected_device_limit, selected_traffic_gb = await successor_selection(
+            session, {"tariff_id": tariff_id}, tariff
+        )
     try:
         device_limit, traffic_gb = ensure_allowed_config(tariff, selected_device_limit, selected_traffic_gb)
     except ConfigOptionRejected as e:

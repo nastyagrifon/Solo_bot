@@ -25,7 +25,7 @@ from hooks.hooks import run_hooks
 from logger import logger
 from middlewares.session import operation_session
 from services.operations import renew_key_in_cluster
-from services.tariffs.successor import resolve_renewal_tariff
+from services.tariffs.successor import resolve_renewal_tariff, successor_selection
 from services.tariffs.tariff_display import GB, get_effective_limits_for_key, resolve_price_to_charge
 
 
@@ -99,10 +99,13 @@ async def try_auto_renew(ctx: NotificationContext, key) -> RenewalResult:
 
     balance = await get_balance(ctx.session, owner_ref, exact=True)
 
-    # На преемнике опции прежнего тарифа не действуют: продлеваем базовую конфигурацию преемника.
+    # На преемнике устройства и трафик ключа переносятся в выбор конфигуратора преемника (successor_selection).
     on_successor = current_tariff.get("id") != tariff_id
-    selected_device_limit = None if on_successor else getattr(key, "selected_device_limit", None)
-    selected_traffic_limit = None if on_successor else getattr(key, "selected_traffic_limit", None)
+    if on_successor:
+        selected_device_limit, selected_traffic_limit = await successor_selection(ctx.session, key, current_tariff)
+    else:
+        selected_device_limit = getattr(key, "selected_device_limit", None)
+        selected_traffic_limit = getattr(key, "selected_traffic_limit", None)
 
     renewal_cost = await resolve_price_to_charge(
         ctx.session,

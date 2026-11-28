@@ -200,6 +200,12 @@ def setUpModule():
     M["site_tariffs"].get_tariff_by_id = fake_get_tariff_by_id
     M["bot"].get_tariff_by_id = fake_get_tariff_by_id
 
+    # Настоящие цены конфигуратора: сайт считает calculate_config_price, автопродление — resolve_price_to_charge.
+    _stub("database", get_tariff_by_id=fake_get_tariff_by_id)
+    _load("core.settings.tariffs_config", "core/settings/tariffs_config.py")
+    M["display"] = _load("services.tariffs.tariff_display", "services/tariffs/tariff_display.py")
+    M["pricing"] = _load("services.tariffs.pricing", "services/tariffs/pricing.py")
+
 
 def tearDownModule():
     sys.meta_path.remove(_FINDER)
@@ -397,7 +403,7 @@ class BotRenew(Base):
 
 
 class SiteRenew(Base):
-    def preview(self, body_tariff_id):
+    def preview(self, body_tariff_id, key_tariff_id=1):
         mod = M["site_renew"]
         mod.resolve_billing_user_id = _rec("billing", 7)
         quote = types.SimpleNamespace(
@@ -413,7 +419,8 @@ class SiteRenew(Base):
             normalize_expiry_ms=lambda x: x,
         )
         mod.autopay_terms_for_tariff = lambda *a: None
-        db_key = types.SimpleNamespace(tariff_id=1, expiry_time=1, email="k1", server_id="srv", is_frozen=False,
+        db_key = types.SimpleNamespace(tariff_id=key_tariff_id, expiry_time=1, email="k1", server_id="srv",
+                                       is_frozen=False,
                                        selected_device_limit=None, selected_traffic_limit=None,
                                        current_device_limit=None, current_traffic_limit=None)
         body = types.SimpleNamespace(tariff_id=body_tariff_id, selected_device_limit=None,
@@ -441,6 +448,102 @@ class SiteRenew(Base):
         with self.assertRaises(HTTPError) as caught:
             run(M["site_tariffs"].get_tariff_config_price(1, None, None, session=None))
         self.assertEqual(caught.exception.status_code, 404)
+
+
+class SuccessorKeepsDevices(Base):
+    """Устройства ключа переходят в выбор конфигуратора преемника; цены — как в одобренной раскладке."""
+
+    def setUp(self):
+        super().setUp()
+        # business 36: 365 дней, 3 устройства в тарифе → 93 (1–10 устройств, +1010 ₽ за устройство).
+        _tariff(36, active=False, group="business", price=2335, to=93)
+        TARIFFS[36].update(device_limit=3, duration_days=365)
+        _tariff(93, group="business2", price=2335)
+        TARIFFS[93].update(configurable=True, device_limit=1, device_options=list(range(1, 11)),
+                           device_step_rub=1010, duration_days=365)
+        # 33: 30 дней, 3 устройства → 78 (+99 ₽ за устройство); 32: одно устройство → 78.
+        _tariff(33, active=False, group="business", price=500, to=78)
+        TARIFFS[33].update(device_limit=3)
+        _tariff(32, active=False, group="business", price=300, to=78)
+        TARIFFS[32].update(device_limit=1)
+        _tariff(78, group="basic", price=229)
+        TARIFFS[78].update(configurable=True, device_limit=1, device_options=list(range(1, 17)), device_step_rub=99)
+
+    def pick(self, key):
+        return run(M["successor"].successor_selection(None, key, TARIFFS[TARIFFS[key["tariff_id"]]["superseded_by"]]))
+
+    def prices(self, tariff_id, devices):
+        site = M["pricing"].calculate_config_price(TARIFFS[tariff_id], devices, None)
+        state = {"tariff_id": tariff_id, "selected_device_limit": devices}
+        auto = run(M["display"].resolve_price_to_charge(None, state))
+        return site, auto
+
+    def test_business_36_to_93_three_devices(self):
+        key = {"tariff_id": 36, "current_device_limit": None, "selected_device_limit": None}
+        self.assertEqual(self.pick(key), (3, None))
+        self.assertEqual(self.prices(93, 3), (4355, 4355))  # 2335 + 2 × 1010
+
+    def test_33_to_78_three_devices(self):
+        self.assertEqual(self.pick({"tariff_id": 33}), (3, None))
+        self.assertEqual(self.prices(78, 3), (427, 427))  # 229 + 2 × 99
+
+    def test_one_device_stays_one(self):
+        self.assertEqual(self.pick({"tariff_id": 32}), (1, None))
+        self.assertEqual(self.prices(78, 1), (229, 229))
+
+    def test_key_fields_win_and_clamp_to_options(self):
+        self.assertEqual(self.pick({"tariff_id": 36, "current_device_limit": 12}), (10, None), "сверх наибольшего варианта")
+        self.assertEqual(self.pick({"tariff_id": 36, "selected_device_limit": 5}), (5, None))
+        TARIFFS[93]["device_options"] = [1, 2, 5]
+        self.assertEqual(self.pick({"tariff_id": 36}), (5, None), "нет 3 — ближайший не меньше")
+
+    def test_not_a_successor_keeps_base(self):
+        sel = run(M["successor"].successor_selection(None, {"tariff_id": 2}, TARIFFS[78]))
+        self.assertEqual(sel, (None, None), "обычная смена тарифа не трогается")
+
+    def test_autorenew_charges_successor_price_for_key_devices(self):
+        mod = M["auto"]
+        key = {"user_id": 7, "tg_id": 7, "client_id": "c1", "email": "k1", "server_id": "srv", "tariff_id": 36,
+               "is_frozen": False, "expiry_time": 1, "selected_device_limit": None, "selected_traffic_limit": None,
+               "current_device_limit": None, "current_traffic_limit": None, "selected_price_rub": None}
+        key = types.SimpleNamespace(get=key.get, **key)
+        written = {}
+
+        class Stmt:
+            def where(self, *a):
+                return self
+
+            def values(self, **kw):
+                written.update(kw)
+                return self
+
+        for name, fn in dict(
+            lock_owned_key_for_operation=_rec("lock", key), check_notification_time=_rec("ntime", True),
+            get_tariffs_for_cluster=_rec("cluster", [TARIFFS[93]]), run_hooks=_rec("hooks", []),
+            get_balance=_rec("balance", 10000), update_balance=_rec("update_balance", 1),
+            update_key_expiry=_rec("expiry"), update_key_tariff=_rec("update_key_tariff"),
+            add_notification=_rec("notif"), renew_key_in_cluster=_rec("panel", True),
+            resolve_key_operation_owner=_rec("owner", 7), get_effective_limits_for_key=_rec("limits", (3, 0)),
+            resolve_price_to_charge=M["display"].resolve_price_to_charge, update=lambda model: Stmt(),
+        ).items():
+            setattr(mod, name, fn)
+        ctx = types.SimpleNamespace(session=FakeSession(), get_tariff=lambda tid: dict(TARIFFS[tid]))
+        result = run(mod.try_auto_renew(ctx, key))
+        self.assertEqual(result.status, mod.RenewalStatus.SUCCESS)
+        self.assertEqual(self.names("update_balance")[0][1][2], -4355)
+        self.assertEqual((written["selected_device_limit"], written["current_device_limit"]), (3, 3))
+
+    def test_site_renew_carries_key_devices(self):
+        CALLS.clear()
+        SiteRenew.preview(self, None, key_tariff_id=36)
+        kw = self.names("pricing")[0][2]
+        self.assertEqual((kw["tariff_id"], kw["selected_device_limit"]), (93, 3))
+        self.assertEqual(self.names("quote")[0][2]["new_selected_device"], 3)
+
+    def test_site_config_price_uses_key_devices_of_old_tariff(self):
+        M["site_tariffs"].calculate_config_price = M["pricing"].calculate_config_price
+        resp = run(M["site_tariffs"].get_tariff_config_price(36, None, None, session=None))
+        self.assertEqual(resp, {"price_rub": 4355, "tariff_id": 93})
 
 
 if __name__ == "__main__":
