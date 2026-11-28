@@ -25,6 +25,7 @@ from hooks.hooks import run_hooks
 from logger import logger
 from middlewares.session import operation_session
 from services.operations import renew_key_in_cluster
+from services.tariffs.successor import resolve_renewal_tariff
 from services.tariffs.tariff_display import GB, get_effective_limits_for_key, resolve_price_to_charge
 
 
@@ -81,7 +82,8 @@ async def try_auto_renew(ctx: NotificationContext, key) -> RenewalResult:
     if not current_tariff:
         return RenewalResult(RenewalStatus.NO_TARIFF)
 
-    if current_tariff.get("is_active") is False:
+    current_tariff = await resolve_renewal_tariff(ctx.session, current_tariff)
+    if not current_tariff:
         return RenewalResult(RenewalStatus.FORBIDDEN_TARIFF)
 
     forbidden = list(FORBIDDEN_GROUPS)
@@ -97,12 +99,17 @@ async def try_auto_renew(ctx: NotificationContext, key) -> RenewalResult:
 
     balance = await get_balance(ctx.session, owner_ref, exact=True)
 
+    # На преемнике опции прежнего тарифа не действуют: продлеваем базовую конфигурацию преемника.
+    on_successor = current_tariff.get("id") != tariff_id
+    selected_device_limit = None if on_successor else getattr(key, "selected_device_limit", None)
+    selected_traffic_limit = None if on_successor else getattr(key, "selected_traffic_limit", None)
+
     renewal_cost = await resolve_price_to_charge(
         ctx.session,
         {
             "tariff_id": current_tariff.get("id"),
-            "selected_device_limit": getattr(key, "selected_device_limit", None),
-            "selected_traffic_limit": getattr(key, "selected_traffic_limit", None),
+            "selected_device_limit": selected_device_limit,
+            "selected_traffic_limit": selected_traffic_limit,
             "selected_price_rub": None,
         },
     )
@@ -116,11 +123,11 @@ async def try_auto_renew(ctx: NotificationContext, key) -> RenewalResult:
         "current_device_limit": key.current_device_limit,
         "current_traffic_limit": key.current_traffic_limit,
         "selected_price_rub": key.selected_price_rub,
+        "selected_device_limit": key.selected_device_limit,
+        "selected_traffic_limit": key.selected_traffic_limit,
     }
     duration_days = current_tariff["duration_days"]
 
-    selected_device_limit = getattr(key, "selected_device_limit", None)
-    selected_traffic_limit = getattr(key, "selected_traffic_limit", None)
     selected_traffic_gb = int(selected_traffic_limit) if selected_traffic_limit is not None else None
 
     device_limit_effective, traffic_limit_bytes_effective = await get_effective_limits_for_key(
@@ -151,6 +158,8 @@ async def try_auto_renew(ctx: NotificationContext, key) -> RenewalResult:
         .values(
             current_device_limit=selected_device_limit,
             current_traffic_limit=selected_traffic_limit,
+            selected_device_limit=selected_device_limit,
+            selected_traffic_limit=selected_traffic_limit,
             selected_price_rub=renewal_cost,
         )
     )

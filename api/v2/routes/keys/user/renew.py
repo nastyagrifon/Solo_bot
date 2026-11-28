@@ -8,6 +8,7 @@ from services.keys import normalize_expiry_ms, renewal_key_snapshot
 from services.payments.checkout_intent import autopay_terms_for_tariff
 from services.tariffs import ConfigOptionRejected, ensure_allowed_config
 from services.tariffs.renewal_groups import DEFAULT_RENEWAL_FORBIDDEN_GROUPS, resolve_renewal_tariff_group
+from services.tariffs.successor import resolve_renewal_tariff
 from settings.texts import RENEWAL_AVAILABLE_FROM
 
 from .._common import *
@@ -67,7 +68,8 @@ async def user_key_renew(
     server_tariff_group_row = await session.execute(select(Server.tariff_group).where(or_(*server_conditions)).limit(1))
     server_tariff_group = (server_tariff_group_row.scalar() or "").strip()
 
-    key_tariff = await get_tariff_by_id(session, int(tariff_id))
+    # Отключённый тариф ключа продлевается на преемника; без преемника — выбор из группы сервера.
+    key_tariff = await resolve_renewal_tariff(session, await get_tariff_by_id(session, int(tariff_id)))
     key_tariff_group = (key_tariff.get("group_code") or "").strip() if key_tariff else ""
     subscription_group = resolve_renewal_tariff_group(
         key_tariff_group,
@@ -76,8 +78,8 @@ async def user_key_renew(
     )
 
     if body.tariff_id:
-        chosen_tariff = await get_tariff_by_id(session, int(body.tariff_id))
-        if not chosen_tariff or not chosen_tariff.get("is_active", True):
+        chosen_tariff = await resolve_renewal_tariff(session, await get_tariff_by_id(session, int(body.tariff_id)))
+        if not chosen_tariff:
             raise HTTPException(status_code=404, detail="Тариф не найден")
         chosen_group_code = (chosen_tariff.get("group_code") or "").strip()
         if (
@@ -87,7 +89,7 @@ async def user_key_renew(
             or chosen_group_code != subscription_group
         ):
             raise HTTPException(status_code=400, detail="Тариф недоступен для этой подписки")
-        effective_tariff_id = int(body.tariff_id)
+        effective_tariff_id = int(chosen_tariff["id"])
     else:
         if not key_tariff_group or key_tariff_group in DEFAULT_RENEWAL_FORBIDDEN_GROUPS:
             return AccountKeyRenewResponse(
@@ -99,7 +101,7 @@ async def user_key_renew(
                 available_tariff_group=subscription_group or None,
                 payment_required=False,
             )
-        effective_tariff_id = int(tariff_id)
+        effective_tariff_id = int(key_tariff["id"])
 
     renew_tariff = await get_tariff_by_id(session, effective_tariff_id)
     if renew_tariff:

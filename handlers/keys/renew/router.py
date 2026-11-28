@@ -35,6 +35,7 @@ from hooks.processors import (
 )
 from logger import logger
 from services.payments.currency_rates import format_for_user
+from services.tariffs.successor import resolve_renewal_tariff
 from settings.buttons import BACK, MAIN_MENU, PAYMENT
 from settings.config import DISCOUNT_ACTIVE_HOURS, USE_NEW_PAYMENT_FLOW
 from settings.texts import (
@@ -65,6 +66,13 @@ from .switch import _maybe_show_renewal_unavailable, _maybe_show_switch_confirm
 
 router = Router()
 moscow_tz = pytz.timezone("Europe/Moscow")
+
+
+async def _renewal_tariff(session: AsyncSession, tariff_id) -> dict | None:
+    """Тариф, на который продлевается ключ: свой, преемник отключённого или None (группа сервера)."""
+    if not tariff_id or not await check_tariff_exists(session, tariff_id):
+        return None
+    return await resolve_renewal_tariff(session, await get_tariff_by_id(session, tariff_id))
 
 
 @router.callback_query(F.data.startswith("renew_key|"), flags={"popup": True})
@@ -133,24 +141,23 @@ async def process_callback_renew_key(callback_query: CallbackQuery, state: FSMCo
         group_code = row[0]
         original_group_code = group_code
 
-        if tariff_id:
-            if await check_tariff_exists(session, tariff_id):
-                current_tariff = await get_tariff_by_id(session, tariff_id)
+        current_tariff = await _renewal_tariff(session, tariff_id)
+        successor = current_tariff if current_tariff and int(current_tariff["id"]) != int(tariff_id) else None
+        if current_tariff:
+            forbidden_groups = [
+                "discounts",
+                "discounts_max",
+                "cold_discounts",
+                "cold_discounts_max",
+                "gifts",
+                "trial",
+            ]
+            additional_groups = await process_renewal_forbidden_groups(chat_id=tg_id, admin=False, session=session)
+            forbidden_groups.extend(additional_groups)
 
-                forbidden_groups = [
-                    "discounts",
-                    "discounts_max",
-                    "cold_discounts",
-                    "cold_discounts_max",
-                    "gifts",
-                    "trial",
-                ]
-                additional_groups = await process_renewal_forbidden_groups(chat_id=tg_id, admin=False, session=session)
-                forbidden_groups.extend(additional_groups)
-
-                if current_tariff["group_code"] not in forbidden_groups:
-                    group_code = current_tariff["group_code"]
-                    original_group_code = group_code
+            if current_tariff["group_code"] not in forbidden_groups:
+                group_code = current_tariff["group_code"]
+                original_group_code = group_code
 
         discount_info = await check_hot_lead_discount(session, tg_id)
         if not discount_info.get("available"):
@@ -178,13 +185,18 @@ async def process_callback_renew_key(callback_query: CallbackQuery, state: FSMCo
             tariffs = [t for t in tariffs_data["tariffs"] if t.get("is_active")]
             discount_info = {"available": False}
 
+        # Тариф ключа отключён и у него есть преемник: экран продления предлагает только преемника.
+        renew_on_successor = successor is not None and group_code == successor["group_code"]
+        if renew_on_successor:
+            tariffs = [successor]
+
         if not tariffs:
             await callback_query.message.answer("❌ Нет доступных тарифов для продления.")
             return
 
         grouped_tariffs = defaultdict(list)
         for t in tariffs:
-            subgroup = t.get("subgroup_title")
+            subgroup = None if renew_on_successor else t.get("subgroup_title")
             grouped_tariffs[subgroup].append(t)
 
         builder = InlineKeyboardBuilder()
@@ -328,27 +340,24 @@ async def show_tariffs_in_renew_subgroup(callback: CallbackQuery, state: FSMCont
         group_code = row[0]
         original_group_code = group_code
 
-        tariff_id = record.get("tariff_id")
-        if tariff_id:
-            if await check_tariff_exists(session, tariff_id):
-                current_tariff = await get_tariff_by_id(session, tariff_id)
+        current_tariff = await _renewal_tariff(session, record.get("tariff_id"))
+        if current_tariff:
+            forbidden_groups = [
+                "discounts",
+                "discounts_max",
+                "cold_discounts",
+                "cold_discounts_max",
+                "gifts",
+                "trial",
+            ]
+            additional_groups = await process_renewal_forbidden_groups(
+                chat_id=callback.from_user.id, admin=False, session=session
+            )
+            forbidden_groups.extend(additional_groups)
 
-                forbidden_groups = [
-                    "discounts",
-                    "discounts_max",
-                    "cold_discounts",
-                    "cold_discounts_max",
-                    "gifts",
-                    "trial",
-                ]
-                additional_groups = await process_renewal_forbidden_groups(
-                    chat_id=callback.from_user.id, admin=False, session=session
-                )
-                forbidden_groups.extend(additional_groups)
-
-                if current_tariff and current_tariff["group_code"] not in forbidden_groups:
-                    group_code = current_tariff["group_code"]
-                    original_group_code = group_code
+            if current_tariff["group_code"] not in forbidden_groups:
+                group_code = current_tariff["group_code"]
+                original_group_code = group_code
 
         tg_id = TelegramId(callback.from_user.id)
         language_code = callback.from_user.language_code

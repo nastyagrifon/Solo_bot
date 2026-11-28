@@ -206,6 +206,12 @@ def generate_crud_router(
                 raise HTTPException(status_code=404, detail=f"{model.__name__} not found")
 
             validated = schema_update.model_validate(payload)
+            if model.__name__ == "Tariff":
+                from services.tariffs.successor import successor_error_for_update
+
+                error = await successor_error_for_update(session, obj, validated.model_dump(exclude_unset=True))
+                if error:
+                    raise HTTPException(status_code=400, detail=error)
             for k, v in validated.model_dump(exclude_unset=True).items():
                 setattr(obj, k, v)
 

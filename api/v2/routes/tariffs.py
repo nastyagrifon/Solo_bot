@@ -42,6 +42,7 @@ from services.tariffs import (
     filter_config_options,
 )
 from services.tariffs.cooldown import format_cooldown_left, get_tariff_cooldown_remaining
+from services.tariffs.successor import resolve_renewal_tariff
 from services.tariffs.visibility import is_tariff_visible_for
 from settings.config import TRIAL_TIME_DISABLE
 from settings.texts import TARIFF_COOLDOWN_MESSAGE
@@ -183,15 +184,16 @@ async def get_tariff_config_price(
     selected_traffic_gb: int | None = Query(None),
     session: AsyncSession = Depends(get_session),
 ):
-    tariff = await get_tariff_by_id(session, tariff_id)
-    if not tariff or not tariff.get("is_active", True):
+    # Отключённый тариф считается по цене преемника — ключ продлевается на него.
+    tariff = await resolve_renewal_tariff(session, await get_tariff_by_id(session, tariff_id))
+    if not tariff:
         raise HTTPException(status_code=404, detail="Тариф не найден")
     try:
         device_limit, traffic_gb = ensure_allowed_config(tariff, selected_device_limit, selected_traffic_gb)
     except ConfigOptionRejected as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
     price = int(calculate_config_price(tariff, device_limit, traffic_gb))
-    return TariffConfigPriceResponse(price_rub=price)
+    return TariffConfigPriceResponse(price_rub=price, tariff_id=int(tariff["id"]))
 
 
 user_tariff_router = APIRouter()
