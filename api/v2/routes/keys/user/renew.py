@@ -1,4 +1,5 @@
 from datetime import UTC
+from math import ceil
 
 from sqlalchemy import or_
 
@@ -154,7 +155,7 @@ async def user_key_renew(
             detail=RENEWAL_AVAILABLE_FROM.format(available_from=available_msk.strftime("%d.%m.%Y %H:%M")),
         )
     net_cost = quote.net_cost_rub
-    required_amount = max(0, int(round(net_cost - pricing.balance)))
+    required_amount = max(0, ceil(round(net_cost - pricing.balance, 2)))
     payment_required = required_amount > 0
 
     if preview:
@@ -184,6 +185,7 @@ async def user_key_renew(
             refund_to_balance_rub=quote.refund_to_balance_rub,
             credit_days=quote.credit_days,
             credit_value_rub=quote.credit_value_rub,
+            surplus_rub=quote.surplus_rub,
             new_device_limit=quote.selected_device_limit,
             new_traffic_gb=quote.total_gb,
             carried_addons_rub=quote.carried_addons_rub,
@@ -283,6 +285,7 @@ async def user_key_renew(
             refund_to_balance_rub=quote.refund_to_balance_rub,
             credit_days=quote.credit_days,
             credit_value_rub=quote.credit_value_rub,
+            surplus_rub=quote.surplus_rub,
             new_device_limit=quote.selected_device_limit,
             new_traffic_gb=quote.total_gb,
         )
@@ -338,6 +341,7 @@ async def user_key_renew(
         refund_to_balance_rub=quote.refund_to_balance_rub,
         credit_days=quote.credit_days,
         credit_value_rub=quote.credit_value_rub,
+        surplus_rub=quote.surplus_rub,
         new_device_limit=quote.selected_device_limit,
         new_traffic_gb=quote.total_gb,
     )

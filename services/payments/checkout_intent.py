@@ -258,7 +258,7 @@ async def freeze_checkout_intent(
             email=key.email,
             client_id=key.client_id,
             server_id=key.server_id,
-            cost=int(quote.net_cost_rub),
+            cost=int(round(float(quote.net_cost_rub))),
             selected_price_rub=int(quote.new_full_price_rub),
             new_expiry_time=int(quote.new_expiry_ms),
             total_gb=int(quote.total_gb),
@@ -465,7 +465,8 @@ async def apply_checkout_intent(
     state = intent.get("state")
     if state == "balance_topup" or not state:
         return None
-    cost = int(data.get("cost") or 0)
+    # Касса ведёт рубли целыми; копейки перерасчёта округляются к ближайшему, а не всегда вниз.
+    cost = int(round(float(data.get("cost") or 0)))
     if float(await get_balance(session, user_id, exact=True)) < cost:
         raise InsufficientFundsError("Средства для завершения оплаченной операции недоступны")
     flow = data.get("payment_flow")
