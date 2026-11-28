@@ -133,7 +133,6 @@ async def _finalize_renewal(
         selected_device_limit=selected_device,
         selected_traffic_limit=selected_traffic,
         selected_price_rub=int(full_price),
-        credited_to_balance_rub=max(0, int(round(-cost))),
         state=state,
         expected_key_snapshot=expected_key_snapshot,
     )
@@ -152,7 +151,6 @@ async def complete_key_renewal(
     selected_device_limit: int | None = None,
     selected_traffic_limit: int | None = None,
     selected_price_rub: int | None = None,
-    credited_to_balance_rub: int = 0,
     state: FSMContext | None = None,
     expected_key_snapshot: dict | None = None,
     carry_addons: bool = True,
@@ -286,16 +284,6 @@ async def complete_key_renewal(
             device_limit=device_limit_effective,
             expiry_date=formatted_expiry_date,
         )
-
-        if credited_to_balance_rub and credited_to_balance_rub > 0:
-            delivery_owner = await resolve_key_operation_owner(session, billing_user_id, client_id, email)
-            if delivery_owner is not None:
-                billing_user_id = delivery_owner
-            new_balance = round(await get_balance(session, billing_user_id), 2)
-            response_message += (
-                f"\n💰 Остаток прежней подписки <b>{int(credited_to_balance_rub)} ₽</b> "
-                f"зачислен на баланс. Текущий баланс: <b>{new_balance:g} ₽</b>"
-            )
 
         builder = InlineKeyboardBuilder()
         builder.row(InlineKeyboardButton(text=MY_SUB, callback_data=build_key_callback("view_key", client_id, email)))

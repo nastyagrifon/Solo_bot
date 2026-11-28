@@ -32,7 +32,6 @@ from handlers.coupons import activate_coupon
 from handlers.instructions.instructions import send_instructions
 from handlers.keys.create.router import confirm_create_new_key
 from handlers.keys.view.router import process_callback_or_message_view_keys
-from handlers.payments.gifts import handle_gift_link
 from handlers.profile import process_callback_view_profile
 from handlers.refferal import invite_handler
 from hooks.hook_buttons import insert_hook_buttons
@@ -323,10 +322,52 @@ async def handle_gift(part, message, state, session, user_data):
         )
         if gift_results and "SUCCESS" in gift_results:
             return True
-        await handle_gift_link(gift_id, message, state, session, user_data=user_data)
+        await activate_gift_in_bot(message, session, gift_id, TelegramId(message.chat.id))
         return True
     finally:
         processing_gifts.discard(gift_id)
+
+
+async def activate_gift_in_bot(message: Message, session: AsyncSession, gift_id: str, user_ref, choice=None):
+    """Активация подарка в боте — та же функция ядра, что на сайте; выбор при другом тарифе — кнопками."""
+    from services.errors import ServiceError
+    from handlers.keys.renew.switch import rub
+    from services.gifts import CHOICE_EXTEND, CHOICE_REPLACE, GIFT_NEEDS_CHOICE, redeem_gift
+
+    try:
+        result = await redeem_gift(session, gift_id, user_ref, choice=choice)
+    except ServiceError as e:
+        await session.rollback()
+        await message.answer(f"❌ {e.message}")
+        return
+    if result.state != GIFT_NEEDS_CHOICE:
+        await message.answer(f"🎁 {result.message}")
+        return
+    opts = result.options
+    kb = InlineKeyboardBuilder()
+    kb.row(InlineKeyboardButton(text="🔁 Заменить тариф", callback_data=f"gift_choice|{gift_id}|{CHOICE_REPLACE}"))
+    kb.row(InlineKeyboardButton(text="➕ Продлить текущий", callback_data=f"gift_choice|{gift_id}|{CHOICE_EXTEND}"))
+    surplus = (
+        f" Остаток больше ценности подарка на {rub(opts['surplus_rub'])} ₽ —"
+        " эта разница на баланс не возвращается."
+        if opts["surplus_rub"] > 0
+        else ""
+    )
+    await message.answer(
+        f"🎁 {result.message}\n\n"
+        f"🔁 Заменить тариф: подписка переходит на подарочный тариф на {result.duration_days} дн.; "
+        f"остаток текущей подписки {rub(opts['remaining_rub'])} ₽ вычитается из ценности подарка "
+        f"{rub(opts['gift_value_rub'])} ₽.{surplus}\n"
+        f"➕ Продлить текущий: к текущей подписке добавится {rub(opts['extend_days'])} дн.",
+        reply_markup=kb.as_markup(),
+    )
+
+
+@router.callback_query(F.data.startswith("gift_choice|"))
+async def handle_gift_choice(callback: CallbackQuery, session: AsyncSession):
+    _, gift_id, choice = callback.data.split("|", 2)
+    await safe_answer_callback(callback)
+    await activate_gift_in_bot(callback.message, session, gift_id, TelegramId(callback.from_user.id), choice=choice)
 
 
 _START_DIRECTIVE_RE = re.compile(r"^(?:coupons|gift|referral|utm|partner)[_a-z]*", re.IGNORECASE)

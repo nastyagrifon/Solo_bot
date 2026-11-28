@@ -424,7 +424,7 @@ class SiteRenew(Base):
         quote = types.SimpleNamespace(
             is_switch=True, net_cost_rub=300, keeps_period=False, credit_rub=0, refund_to_balance_rub=0,
             credit_days=0, credit_value_rub=0, selected_device_limit=None, total_gb=0, carried_addons_rub=0,
-            carried_device_limit=None, carried_traffic_limit=None, selected_traffic_limit=None,
+            carried_device_limit=None, carried_traffic_limit=None, selected_traffic_limit=None, surplus_rub=0,
         )
         _stub(
             "services.keys",

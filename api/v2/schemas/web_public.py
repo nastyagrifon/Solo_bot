@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -111,7 +113,7 @@ class AccountKeyRenewResponse(AccountKeyActionResponse):
     autopay_price_rub: float | None = None
     autopay_period_days: int | None = None
     discount_rub: int = 0
-    final_price_rub: int = 0
+    final_price_rub: float = 0
     applied_coupon_code: str | None = None
     payment_required: bool = False
     required_amount_rub: int = 0
@@ -120,10 +122,12 @@ class AccountKeyRenewResponse(AccountKeyActionResponse):
     requires_tariff_selection: bool = False
     available_tariff_group: str | None = None
     is_switch: bool = False
-    credit_to_balance_rub: int = 0
-    refund_to_balance_rub: int = 0
+    # Перерасчёт: credit_to_balance_rub — остаток, вычтенный из цены; surplus_rub — излишек, на баланс не идёт.
+    credit_to_balance_rub: float = 0
+    refund_to_balance_rub: float = 0
     credit_days: int = 0
-    credit_value_rub: int = 0
+    credit_value_rub: float = 0
+    surplus_rub: float = 0
     keeps_period: bool = False
     new_device_limit: int | None = None
     new_traffic_gb: int | None = None
@@ -368,6 +372,8 @@ class MyGiftsResponse(BaseModel):
 
 class GiftRedeemRequest(BaseModel):
     gift_code: str = Field(..., min_length=1)
+    # Ответ на state=needs_choice: replace — заменить тариф подарком, extend — продлить текущую подписку.
+    choice: Literal["replace", "extend"] | None = None
 
 
 class GiftRedeemResponse(BaseModel):
@@ -376,6 +382,10 @@ class GiftRedeemResponse(BaseModel):
     gift_id: str = ""
     tariff_id: int = 0
     duration_days: int = 0
+    # created | extended | replaced | needs_choice; при needs_choice ничего не изменено, options — варианты.
+    state: str = "created"
+    client_id: str | None = None
+    options: dict | None = None
 
 
 class ReferralApplyRequest(BaseModel):

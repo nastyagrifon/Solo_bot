@@ -19,11 +19,9 @@ from settings.texts import (
     RENEWAL_AVAILABLE_FROM,
     RENEWAL_SWITCH_CREDIT_DAYS,
     RENEWAL_SWITCH_CREDIT_KEEP,
-    RENEWAL_SWITCH_CREDIT_REFUND,
     RENEWAL_SWITCH_PAY,
     RENEWAL_SWITCH_PAY_FREE,
     RENEWAL_SWITCH_PAY_KEEP,
-    RENEWAL_SWITCH_PAY_REFUND,
     RENEWAL_SWITCH_TEXT,
 )
 
@@ -31,6 +29,15 @@ from .flow import normalize_expiry_ms
 
 
 moscow_tz = pytz.timezone("Europe/Moscow")
+
+# Тексты перерасчёта живут в ядре: прежние шаблоны обещали остаток на балансе, а он туда больше не идёт.
+RECALC_CREDIT_TEXT = "Остаток текущей подписки {remaining} ₽ вычитается из цены нового тарифа {price} ₽."
+RECALC_SURPLUS_TEXT = "Остаток больше цены нового тарифа на {surplus} ₽ — эта разница на баланс не возвращается."
+
+
+def rub(value) -> str:
+    """Сумма до копеек без лишних нулей: 1142.67, 229."""
+    return f"{float(value):.2f}".rstrip("0").rstrip(".")
 
 
 def _tariff_config_label(duration_days: int, device_limit: int | None, addon_devices: int = 0) -> str:
@@ -51,13 +58,12 @@ def _build_switch_text(*, old_label: str, new_label: str, quote) -> str:
     from services.formatting import format_days
 
     if quote.keeps_period:
-        credit = RENEWAL_SWITCH_CREDIT_KEEP.format(credit=quote.credit_rub)
-        if quote.net_cost_rub > 0:
-            pay = RENEWAL_SWITCH_PAY_KEEP.format(amount=quote.net_cost_rub)
-        elif quote.refund_to_balance_rub > 0:
-            pay = RENEWAL_SWITCH_PAY_REFUND.format(amount=quote.refund_to_balance_rub)
-        else:
-            pay = RENEWAL_SWITCH_PAY_FREE
+        credit = RENEWAL_SWITCH_CREDIT_KEEP.format(credit=rub(quote.credit_rub))
+        pay = (
+            RENEWAL_SWITCH_PAY_KEEP.format(amount=rub(quote.net_cost_rub))
+            if quote.net_cost_rub > 0
+            else RENEWAL_SWITCH_PAY_FREE
+        )
     elif quote.credit_days > 0:
         credit = RENEWAL_SWITCH_CREDIT_DAYS.format(
             credit=quote.credit_value_rub,
@@ -67,11 +73,12 @@ def _build_switch_text(*, old_label: str, new_label: str, quote) -> str:
             RENEWAL_SWITCH_PAY.format(amount=quote.net_cost_rub) if quote.net_cost_rub > 0 else RENEWAL_SWITCH_PAY_FREE
         )
     else:
-        credit = RENEWAL_SWITCH_CREDIT_REFUND.format(credit=quote.credit_rub)
-        if quote.net_cost_rub > 0:
-            pay = RENEWAL_SWITCH_PAY.format(amount=quote.net_cost_rub)
-        else:
-            pay = RENEWAL_SWITCH_PAY_REFUND.format(amount=quote.refund_to_balance_rub)
+        credit = RECALC_CREDIT_TEXT.format(remaining=rub(quote.credit_rub), price=rub(quote.new_full_price_rub))
+        pay = (
+            RENEWAL_SWITCH_PAY.format(amount=rub(quote.net_cost_rub)) if quote.net_cost_rub > 0 else RENEWAL_SWITCH_PAY_FREE
+        )
+    if quote.surplus_rub > 0:
+        pay = f"{pay}\n{RECALC_SURPLUS_TEXT.format(surplus=rub(quote.surplus_rub))}"
 
     return render_text(
         RENEWAL_SWITCH_TEXT,
@@ -130,7 +137,7 @@ async def _maybe_show_switch_confirm(
     selected_device: int | None,
     selected_traffic: int | None,
 ) -> bool:
-    """Экран подтверждения смены тарифа (остаток → на баланс). True — экран показан."""
+    """Экран перерасчёта при смене тарифа: остаток, цена, к оплате. True — экран показан."""
     from services.keys import compute_renewal_quote
 
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -186,7 +193,7 @@ async def _maybe_show_switch_confirm(
 
     text = _build_switch_text(old_label=old_label, new_label=new_label, quote=quote)
     builder = InlineKeyboardBuilder()
-    builder.row(InlineKeyboardButton(text="✅ Подтвердить смену", callback_data="renew_sw_confirm"))
+    builder.row(InlineKeyboardButton(text="🔄 Перерасчёт", callback_data="renew_sw_confirm"))
     builder.row(InlineKeyboardButton(text=MAIN_MENU, callback_data="profile"))
     await edit_or_send_message(
         target_message=callback_query.message,

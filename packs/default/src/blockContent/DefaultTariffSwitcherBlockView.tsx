@@ -56,11 +56,11 @@ const TARIFF_SWITCHER_SCHEMA = {
   switchLabel: f.str("Выбрать"),
   selectLabel: f.str("Купить"),
   switchTitle: f.str("Смена тарифа"),
-  switchCreditLine: f.str("Неиспользованный остаток прежней подписки — {credit} ₽ — вернём на баланс."),
+  switchCreditLine: f.str("Неиспользованный остаток прежней подписки — {credit} ₽ — вычтем из цены нового тарифа."),
   switchCreditDaysLine: f.str("Неиспользованный остаток — {credit} ₽ — конвертируем в +{days} дн к сроку."),
   switchKeepPeriodLine: f.str("Срок подписки сохранится, доплата только за оставшийся период. Остаток {credit} ₽ идёт в зачёт."),
   switchPayLine: f.str("К оплате: {net} ₽."),
-  switchRefundLine: f.str("Доплачивать не нужно, на баланс вернётся {refund} ₽."),
+  switchRefundLine: f.str("Доплачивать не нужно. Остаток больше цены на {refund} ₽ — эта разница на баланс не возвращается."),
   switchPrimaryLabel: f.str("Подтвердить смену"),
   switchProceedHint: f.str("При смене тарифа счётчик трафика обнуляется."),
   switchErrorText: f.str("Не удалось сменить тариф. Попробуйте позже."),
@@ -93,6 +93,7 @@ type RenewSwitchPreview = {
   keeps_period?: boolean;
   credit_to_balance_rub?: number;
   refund_to_balance_rub?: number;
+  surplus_rub?: number;
   credit_days?: number;
   credit_value_rub?: number;
   final_price_rub?: number;
@@ -544,7 +545,7 @@ export function DefaultTariffSwitcherBlockView({ block, context }: TypedBlockVie
   if (mode === "switch" && switchTarget) {
     const pv = switchPreview.data;
     const credit = Math.max(0, Math.round(pv?.credit_to_balance_rub ?? 0));
-    const refund = Math.max(0, Math.round(pv?.refund_to_balance_rub ?? 0));
+    const refund = Math.max(0, Math.round(pv?.surplus_rub ?? 0));
     const net = Math.round(pv?.final_price_rub ?? 0);
     const creditDays = Math.max(0, Math.round(pv?.credit_days ?? 0));
     const creditValue = Math.max(0, Math.round(pv?.credit_value_rub ?? credit));
