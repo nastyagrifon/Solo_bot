@@ -133,5 +133,12 @@ def render_tariff_card(tariff: Tariff) -> tuple[str, InlineKeyboardMarkup]:
         f"🔢 Позиция: <b>{sort_order}</b>\n"
         f"{'✅ Активен' if tariff.is_active else '⛔ Отключен'}"
     )
+    if not tariff.is_active:
+        if getattr(tariff, "no_successor", False):
+            text += "\n↪️ Преемник: <b>нет</b>"
+        elif getattr(tariff, "superseded_by", None):
+            text += f"\n↪️ Преемник: ID <code>{tariff.superseded_by}</code>"
+        else:
+            text += "\n↪️ Преемник: <b>не выбран</b>"
 
     return text, build_single_tariff_kb(tariff.id, tariff.group_code, configurable=configurable)

@@ -264,6 +264,7 @@ class AccountSearchResponse(BaseModel):
 
 class TariffConfigPriceResponse(BaseModel):
     price_rub: int
+    tariff_id: int | None = None
 
 
 class TariffPurchaseRequest(BaseModel):
