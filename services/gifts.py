@@ -245,7 +245,10 @@ async def mark_gift_redeemed_if_complete(
 
 
 async def _gift_plan(session: AsyncSession, user_id: int, tariff: dict, gift, now_ms: int) -> dict | None:
-    """Куда ложится подарок: None — живых ключей нет, иначе ключ и варианты для него.
+    """Куда ложится подарок: None — ключей нет, иначе ключ и варианты для него.
+
+    Живых ключей нет, но есть истёкший незамороженный (ещё не удалён ядром) — подарок оживляет
+    последний истёкший, а не создаёт второй ключ: у клиента остаётся прежняя ссылка подписки.
 
     Та же конфигурация — правило продления `_is_same_config` (services/keys.py): та же группа и
     подгруппа тарифа и те же итоговые лимиты устройств и трафика; срок тарифа не сравнивается.
@@ -263,9 +266,15 @@ async def _gift_plan(session: AsyncSession, user_id: int, tariff: dict, gift, no
     gift_dev = getattr(gift, "selected_device_limit", None)
     gift_trf = getattr(gift, "selected_traffic_gb", None)
     keys = await get_keys(session, UserId(user_id))
-    live = [k for k in keys if not k.is_frozen and normalize_expiry_ms(k.expiry_time) > now_ms]
+    unfrozen = sorted(
+        (k for k in keys if not k.is_frozen), key=lambda k: normalize_expiry_ms(k.expiry_time), reverse=True
+    )
+    live = [k for k in unfrozen if normalize_expiry_ms(k.expiry_time) > now_ms]
     # Несколько живых ключей: подарок ложится на ключ той же конфигурации, иначе на самый долгий.
-    live.sort(key=lambda k: normalize_expiry_ms(k.expiry_time), reverse=True)
+    # Живых нет — на последний истёкший; выбора не предлагаем: остатка у него нет.
+    revive = not live
+    if revive:
+        live = unfrozen[:1]
     plans = []
     for key in live:
         details = await get_key_details(session, key.email)
@@ -284,7 +293,7 @@ async def _gift_plan(session: AsyncSession, user_id: int, tariff: dict, gift, no
     if not plans:
         return None
     plan = next((p for p in plans if p["same"]), plans[0])
-    if plan["same"]:
+    if plan["same"] or revive:
         return plan
 
     details = plan["key"]
@@ -373,7 +382,8 @@ async def redeem_gift(
 ) -> GiftRedeemResult:
     """Активирует подарок — единая точка для бота и сайта.
 
-    Нет живого ключа — новый ключ; живой ключ той же конфигурации — продлевается на срок подарка;
+    Нет живого ключа — оживляется последний истёкший незамороженный (той же конфигурации — продление
+    от сегодня, другой — тариф подарка, без выбора), ключей нет совсем — новый ключ; живой ключ той же конфигурации — продлевается на срок подарка;
     другой конфигурации — без choice возвращает needs_choice, с choice: replace — тариф ключа
     меняется на подарочный (остаток текущей подписки вычитается из ценности подарка, на баланс
     ничего), extend — ценность подарка переводится в дни текущего тарифа. Баланс отправителя
@@ -484,7 +494,7 @@ async def redeem_gift(
         key = plan["key"]
         client_id = key["client_id"]
         expiry_ms = normalize_expiry_ms(key.get("expiry_time"))
-        if plan["same"] or choice == CHOICE_EXTEND:
+        if plan["same"] or (choice == CHOICE_EXTEND and options):
             state = GIFT_EXTENDED
             extend_ms = duration_days * _DAY_MS if plan["same"] else options["extend_ms"]
             await _apply_gift_to_key(
