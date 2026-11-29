@@ -3,7 +3,7 @@ from sqlalchemy import func, select
 from database.models import Coupon, Gift, Key, Payment, User, WebErrorReport
 from database.users import exclude_shadow_placeholders
 
-from .base import DAY_MS, StatsCtx, revenue_by_system, revenue_series, users_series
+from .base import DAY_MS, INTERNAL_SYSTEMS, StatsCtx, revenue_by_system, revenue_series, users_series
 
 
 async def overview(ctx: StatsCtx) -> dict:
@@ -21,11 +21,13 @@ async def overview(ctx: StatsCtx) -> dict:
     )
     revenue = await ctx.scalar(
         select(func.coalesce(func.sum(Payment.amount), 0)).where(
-            Payment.status == "success", Payment.created_at >= since
+            Payment.status == "success", Payment.created_at >= since, Payment.payment_system.notin_(INTERNAL_SYSTEMS)
         )
     )
     revenue_total = await ctx.scalar(
-        select(func.coalesce(func.sum(Payment.amount), 0)).where(Payment.status == "success")
+        select(func.coalesce(func.sum(Payment.amount), 0)).where(
+            Payment.status == "success", Payment.payment_system.notin_(INTERNAL_SYSTEMS)
+        )
     )
     frozen_keys = await ctx.scalar(select(func.count()).select_from(Key).where(Key.is_frozen.is_(True)))
     trial_users = await ctx.scalar(
@@ -38,7 +40,9 @@ async def overview(ctx: StatsCtx) -> dict:
         .where(Key.expiry_time > now_ms, Key.expiry_time <= soon_ms, Key.is_frozen.is_(False))
     )
     payments_count = await ctx.scalar(
-        select(func.count()).select_from(Payment).where(Payment.status == "success", Payment.created_at >= since)
+        select(func.count()).select_from(Payment).where(
+            Payment.status == "success", Payment.created_at >= since, Payment.payment_system.notin_(INTERNAL_SYSTEMS)
+        )
     )
     gifts_total = await ctx.scalar(select(func.count()).select_from(Gift))
     coupons_total = await ctx.scalar(select(func.count()).select_from(Coupon))
