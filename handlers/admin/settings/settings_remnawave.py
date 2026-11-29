@@ -227,6 +227,11 @@ async def _fetch_from_panels(method: str, what: str) -> list[tuple[str, dict[str
     return result
 
 
+async def _fetch_all_nodes() -> list[tuple[str, dict[str, Any]]]:
+    """Ноды со всех панелей: имя вернул экран групп серверов из апстрима."""
+    return await _fetch_from_panels("get_all_nodes", "нод")
+
+
 def _health_nodes_text(nodes: list[tuple[str, dict[str, Any]]], allowed: set[str]) -> str:
     if not nodes:
         return menu_text(

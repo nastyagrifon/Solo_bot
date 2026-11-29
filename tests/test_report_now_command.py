@@ -5,6 +5,7 @@
 Запуск из корня проекта: ``venv/bin/python -m unittest discover -s tests -v``
 """
 
+import ast
 import importlib.util
 import pathlib
 import re
@@ -31,12 +32,13 @@ def _extract(name: str) -> str:
     return rest[:end]
 
 
-_ALIASES = tuple(
-    re.findall(r'"(/[a-z_-]+)"',
-               re.search(r"_REPORT_NOW_ALIASES = \(([^)]*)\)", _SOURCE).group(1))
+_ALIASES = ast.literal_eval(
+    re.search(r"_REPORT_NOW_ALIASES = (\{.*?\n\})", _SOURCE, re.S).group(1)
 )
 
-_NS: dict = {"_REPORT_NOW_ALIASES": _ALIASES}
+_TARGET = [(None, None)]  # что вернёт настройка адресата; по умолчанию её нет
+_NS: dict = {"_REPORT_NOW_ALIASES": _ALIASES, "stats_report_target": lambda: _TARGET[0]}
+exec(_extract("report_now_period"), _NS)           # noqa: S102
 exec(_extract("is_report_now_text"), _NS)          # noqa: S102
 exec(_extract("report_now_target"), _NS)           # noqa: S102
 is_report_now_text = _NS["is_report_now_text"]
@@ -64,7 +66,7 @@ class Recognition(unittest.TestCase):
                 self.assertTrue(is_report_now_text(text))
 
     def test_not_a_command(self):
-        for text in ("/send", "/report-now позже", "сводка", "", None, "/sendnow"):
+        for text in ("/send", "/report-now позже", "сводка позже", "", None, "/sendnow"):
             with self.subTest(text=text):
                 self.assertFalse(is_report_now_text(text))
 
@@ -87,6 +89,15 @@ class Target(unittest.TestCase):
                 chat_id, _, moved = report_now_target(chat_type, -42, 999, None)
                 self.assertEqual(chat_id, 999)
                 self.assertTrue(moved)
+
+    def test_configured_target_wins_over_call_place(self):
+        """Адресат из настроек сильнее места вызова (#162)."""
+        _TARGET[0] = (-100777, 5)
+        try:
+            self.assertEqual(report_now_target("private", 111, 111, None), (-100777, 5, True))
+            self.assertEqual(report_now_target("supergroup", -100777, 555, 5), (-100777, 5, False))
+        finally:
+            _TARGET[0] = (None, None)
 
 
 class SingleChatDelivery(unittest.TestCase):
