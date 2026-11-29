@@ -28,7 +28,7 @@ def _stub_modules():
         base = float(kwargs.get("base_price_rub") or 0)
         return base / 2, base / 2, 777, kwargs.get("coupon_code") or "CODE"
 
-    async def get_balance(session, user_ref):
+    async def get_balance(session, user_ref, *, exact=False):
         return 0.0
 
     async def noop(*a, **k):
