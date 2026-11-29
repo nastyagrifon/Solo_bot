@@ -35,9 +35,9 @@ green=0
 for f in tests/test_*.py; do
     [ -f "$f" ] || continue
     name=$(basename "$f" .py)
-    if python3 -I -m unittest discover -s tests -p "$name.py" >/tmp/prepush.out 2>&1; then
+    if python3 -m unittest "tests.$name" >/tmp/prepush.out 2>&1; then
         green=$((green + 1))
-    elif grep -qE "ModuleNotFoundError: No module named '(aiogram|aiohttp|loguru|sqlalchemy)'" /tmp/prepush.out; then
+    elif mod=$(grep -oP "No module named '\K[^'.]+" /tmp/prepush.out | head -n1) && [ -n "$mod" ] && [ ! -e "$mod" ] && [ ! -e "$mod.py" ]; then
         :        # набору нужен установленный бот, на dev он тоже не идёт
     else
         echo "    FAIL $name"

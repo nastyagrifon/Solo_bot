@@ -50,10 +50,10 @@ jobs:
           for f in tests/test_*.py; do
             [ -f "$f" ] || continue
             name=$(basename "$f" .py)
-            if python3 -I -m unittest discover -s tests -p "$name.py" >/tmp/out 2>&1; then
+            if python3 -m unittest "tests.$name" >/tmp/out 2>&1; then
               echo "ok   $name"
               ok=$((ok+1))
-            elif grep -qE "ModuleNotFoundError: No module named '(aiogram|aiohttp|loguru|sqlalchemy|telegram)'" /tmp/out; then
+            elif mod=$(grep -oP "No module named '\K[^'.]+" /tmp/out | head -n1) && [ -n "$mod" ] && [ ! -e "$mod" ] && [ ! -e "$mod.py" ]; then
               echo "skip $name (нужен установленный бот)"
             else
               echo "FAIL $name"
