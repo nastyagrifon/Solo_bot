@@ -132,11 +132,39 @@ class Base(unittest.TestCase):
 
 
 class GiftBranches(Base):
-    def test_no_live_key_creates_key(self):
-        self.key(78, -1)  # истёкший ключ не считается живым
+    def test_no_keys_creates_key(self):
         r = self.redeem()
         self.assertEqual(r.state, "created")
         self.assertEqual(len(sc.called("create_key")), 1)
+        self.assertEqual(sc.called("execute_renewal"), [])
+
+    def test_expired_same_config_key_is_revived(self):
+        k = self.key(79, -3)  # живых нет — оживляем истёкший, второй ключ не создаём
+        r = self.redeem()
+        self.assertEqual((r.state, r.client_id), ("extended", k["client_id"]))
+        call = self.renewal()
+        self.assertEqual((call["tariff_id"], call["cost"]), (79, 0))
+        self.assertAlmostEqual(call["new_expiry_time"], self.now + 60 * DAY_MS, delta=5000)
+        self.assertEqual(sc.called("create_key"), [])
+
+    def test_expired_other_config_key_takes_gift_tariff_without_asking(self):
+        k = self.key(1, -3)  # истёкший пробник
+        r = self.redeem("extend")  # выбор «продлить» для истёкшего не применим
+        self.assertEqual((r.state, r.client_id), ("replaced", k["client_id"]))
+        call = self.renewal()
+        self.assertEqual((call["tariff_id"], call["carry_addons"]), (79, False))
+        self.assertAlmostEqual(call["new_expiry_time"], self.now + 60 * DAY_MS, delta=5000)
+        self.assertEqual(sc.called("create_key"), [])
+
+    def test_latest_expired_key_is_revived(self):
+        self.key(78, -20)
+        k = self.key(78, -2)
+        self.assertEqual(self.redeem().client_id, k["client_id"])
+
+    def test_frozen_expired_key_is_not_revived(self):
+        self.key(78, -3, is_frozen=True)
+        r = self.redeem()
+        self.assertEqual(r.state, "created")
         self.assertEqual(sc.called("execute_renewal"), [])
 
     def test_same_config_extends_without_new_key(self):
