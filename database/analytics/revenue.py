@@ -23,7 +23,7 @@ async def _payment_success_rate(ctx: StatsCtx) -> list[dict]:
     rows = (
         await ctx.session.execute(
             select(Payment.payment_system, func.count(), success)
-            .where(Payment.created_at >= ctx.since)
+            .where(Payment.created_at >= ctx.since, Payment.payment_system.notin_(INTERNAL_SYSTEMS))
             .group_by(Payment.payment_system)
             .order_by(func.count().desc())
         )
@@ -46,20 +46,15 @@ async def revenue(ctx: StatsCtx) -> dict:
     revenue_period = float(
         await ctx.scalar(
             select(func.coalesce(func.sum(Payment.amount), 0)).where(
-                Payment.status == "success", Payment.created_at >= ctx.since
-            )
-        )
-    )
-    revenue_total = float(
-        await ctx.scalar(select(func.coalesce(func.sum(Payment.amount), 0)).where(Payment.status == "success"))
-    )
-    revenue_real = float(
-        await ctx.scalar(
-            select(func.coalesce(func.sum(Payment.amount), 0)).where(
                 Payment.status == "success", Payment.created_at >= ctx.since, real
             )
         )
     )
+    revenue_total = float(
+        await ctx.scalar(select(func.coalesce(func.sum(Payment.amount), 0)).where(Payment.status == "success", real))
+    )
+    # revenue_period теперь тоже только реальные оплаты; поле revenue_real оставлено ради совместимости API
+    revenue_real = revenue_period
     payers = int(
         await ctx.scalar(
             select(func.count(func.distinct(Payment.user_id))).where(
