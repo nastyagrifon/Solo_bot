@@ -28,7 +28,11 @@ async def revenue_series(ctx: StatsCtx) -> list[dict]:
     rows = (
         await ctx.session.execute(
             select(func.date(Payment.created_at).label("d"), func.coalesce(func.sum(Payment.amount), 0))
-            .where(Payment.status == "success", Payment.created_at >= ctx.since)
+            .where(
+                Payment.status == "success",
+                Payment.created_at >= ctx.since,
+                Payment.payment_system.notin_(INTERNAL_SYSTEMS),
+            )
             .group_by(func.date(Payment.created_at))
             .order_by(func.date(Payment.created_at))
         )
@@ -41,7 +45,11 @@ async def revenue_by_system(ctx: StatsCtx) -> list[dict]:
     rows = (
         await ctx.session.execute(
             select(Payment.payment_system, func.coalesce(func.sum(Payment.amount), 0))
-            .where(Payment.status == "success", Payment.created_at >= ctx.since)
+            .where(
+                Payment.status == "success",
+                Payment.created_at >= ctx.since,
+                Payment.payment_system.notin_(INTERNAL_SYSTEMS),
+            )
             .group_by(Payment.payment_system)
             .order_by(func.coalesce(func.sum(Payment.amount), 0).desc())
         )
