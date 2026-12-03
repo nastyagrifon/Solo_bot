@@ -81,6 +81,7 @@ _rule("GET", r"^/api/web/packs$", "смотрит каталог наборов"
 
 _rule("GET", r"^/api/auth/me/payments", "смотрит свои платежи")
 _rule("GET", r"^/api/auth/me$", "проверяет вход")
+_rule("GET", r"^/api/auth/me/avatar$", "грузит фото профиля")
 _rule("GET", r"^/api/auth/summary$", "смотрит сводку аккаунта")
 _rule("GET", r"^/api/auth/sessions$", "смотрит свои устройства")
 _rule("POST", r"^/api/auth/sessions/revoke-others$", "отключает другие устройства")
