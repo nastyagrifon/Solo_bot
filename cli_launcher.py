@@ -54,6 +54,12 @@ def _ensure_cli_deps() -> None:
             continue
 
 
+#: Откуда CLI берёт себя, ядро и релизы: наш форк, не апстрим (иначе запуск затирает форк чужим кодом).
+UPDATE_REPO = os.environ.get("CLI_UPDATE_REPO") or "nastyagrifon/Solo_bot"
+UPDATE_BRANCH = os.environ.get("CLI_UPDATE_BRANCH") or "dev"
+UPDATE_RAW_URL = f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}"
+
+
 def _bootstrap_rpc() -> None:
     """Загружает ядро CLI из публичного репозитория при его отсутствии."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -67,8 +73,7 @@ def _bootstrap_rpc() -> None:
 
     core_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "core")
     os.makedirs(core_dir, exist_ok=True)
-    base_url = "https://raw.githubusercontent.com/Vladless/Solo_bot/dev/core"
-    got_so = False
+    base_url = f"{UPDATE_RAW_URL}/core"
     for name in ("__init__.py", "rpc.cpython-312-x86_64-linux-gnu.so"):
         try:
             with urlopen(Request(f"{base_url}/{name}", headers={"Cache-Control": "no-cache"}), timeout=20) as resp:
@@ -76,16 +81,10 @@ def _bootstrap_rpc() -> None:
             if data:
                 with open(os.path.join(core_dir, name), "wb") as fh:
                     fh.write(data)
-                if name.endswith(".so"):
-                    got_so = True
         except Exception:
             continue
 
-    if got_so:
-        try:
-            os.remove(os.path.join(core_dir, "rpc.py"))
-        except OSError:
-            pass
+    # rpc.py не удаляем: импорт и так берёт .so раньше .py, а файл может быть нашим.
     sys.modules.pop("core.rpc", None)
 
     try:
@@ -315,7 +314,7 @@ BACK_DIR = os.path.expanduser("~/.solobot_backups")
 TEMP_DIR = os.path.expanduser("~/.solobot_tmp")
 PROJECT_DIR = os.path.abspath(os.path.dirname(__file__))
 IS_ROOT_DIR = PROJECT_DIR == "/root"
-GITHUB_REPO = "https://github.com/Vladless/Solo_bot"
+GITHUB_REPO = f"https://github.com/{UPDATE_REPO}"
 CONFIG_BUILDER_URL = get_settings_builder_url()
 WIKI_URL = "https://wikibot.solobot.ru"
 GHCR_IMAGE = os.environ.get("GHCR_IMAGE", "vladless/solo-brick").strip() or "vladless/solo-brick"
@@ -1944,7 +1943,7 @@ def _sync_rpc_files() -> bool:
     core_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "core")
     os.makedirs(core_dir, exist_ok=True)
     cachebuster = str(int(time_mod.time()))
-    base_url = "https://raw.githubusercontent.com/Vladless/Solo_bot/dev/core"
+    base_url = f"{UPDATE_RAW_URL}/core"
     targets = [
         ("__init__.py", os.path.join(core_dir, "__init__.py")),
         (
@@ -1996,7 +1995,7 @@ def _sync_rpc_files() -> bool:
 def auto_update_cli():
     step_warn("Проверка обновлений CLI...")
     try:
-        url = "https://raw.githubusercontent.com/Vladless/Solo_bot/dev/cli_launcher.py"
+        url = f"{UPDATE_RAW_URL}/cli_launcher.py"
         response = http_get(url, timeout=10)
         if response.status_code != 200:
             step_fail("Не удалось получить обновление CLI")
@@ -2078,6 +2077,19 @@ def install_rsync_if_needed():
     install_core_packages_if_needed()
 
 
+def _project_tracked_files() -> set[str] | None:
+    """Абсолютные пути файлов, которые git отслеживает в PROJECT_DIR; None — git недоступен."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", PROJECT_DIR, "ls-files", "-z"], capture_output=True, check=False
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return {os.path.join(PROJECT_DIR, rel) for rel in result.stdout.decode().split("\0") if rel}
+
+
 def clean_project_dir_safe(update_buttons=False, update_img=False, update_redis_cache=False):
     """Удаляет старый код, сохраняя локальные настройки."""
     step_warn("Очистка проекта перед обновлением...")
@@ -2125,10 +2137,17 @@ def clean_project_dir_safe(update_buttons=False, update_img=False, update_redis_
     if not update_redis_cache:
         preserved_paths.add(os.path.join(PROJECT_DIR, "core", "redis_cache.py"))
 
+    # Удаляем только файлы нашего текущего ref (git ls-files): их заново принесёт rsync нового ref.
+    # Неотслеживаемое (данные, логи, локальные модули) не трогаем; нет git — не удаляем ничего.
+    tracked = _project_tracked_files()
+    if tracked is None:
+        step_warn("Не удалось получить список файлов из git — старые файлы не удаляю.")
+        tracked = set()
+
     for root, dirs, files in os.walk(PROJECT_DIR, topdown=False):
         for file in files:
             path = os.path.join(root, file)
-            if path in preserved_paths:
+            if path in preserved_paths or path not in tracked:
                 continue
             try:
                 os.remove(path)
@@ -2479,7 +2498,7 @@ def get_last_update_date():
 
 def get_remote_commit(branch="main"):
     try:
-        url = f"https://api.github.com/repos/Vladless/Solo_bot/commits/{branch}"
+        url = f"https://api.github.com/repos/{UPDATE_REPO}/commits/{branch}"
         response = http_get(url, timeout=10)
         if response.status_code == 200:
             commit = response.json().get("sha")
@@ -2722,14 +2741,14 @@ def update_from_release():
 
     try:
         rel_resp = http_get(
-            "https://api.github.com/repos/Vladless/Solo_bot/releases",
+            f"https://api.github.com/repos/{UPDATE_REPO}/releases",
             timeout=10,
         )
         releases = rel_resp.json() if rel_resp.status_code == 200 else []
         release_tag_names = {r["tag_name"] for r in releases}
 
         tags_resp = http_get(
-            "https://api.github.com/repos/Vladless/Solo_bot/tags",
+            f"https://api.github.com/repos/{UPDATE_REPO}/tags",
             params={"per_page": 50},
             timeout=10,
         )
