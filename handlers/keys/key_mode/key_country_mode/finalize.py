@@ -325,6 +325,22 @@ async def finalize_key_creation(
                 selected_price_rub=int(price_to_charge) if price_to_charge is not None else None,
             )
             session.add(new_key)
+            # режим стран кладёт Key мимо store_key, поэтому событие created пишем сами
+            from core.client_origin import client_origin
+            from database.subscription_events import record_subscription_event
+
+            await record_subscription_event(
+                session,
+                event_type="created",
+                user_id=uid,
+                tg_id=tg_id,
+                client_id=client_id,
+                tariff_id=tariff_id,
+                server_id=selected_country,
+                price_rub=float(price_to_charge) if price_to_charge is not None else None,
+                expiry_time=expiry_timestamp,
+                source=client_origin(),
+            )
             if is_trial:
                 trial_status = await get_trial(session, billing_user_id)
                 if trial_status in [0, -1]:
