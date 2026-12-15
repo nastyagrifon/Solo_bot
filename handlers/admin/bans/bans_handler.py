@@ -148,10 +148,14 @@ async def handle_bans_delete_banned(callback_query: CallbackQuery, session: Asyn
         blocked_ids = [row[0] for row in result.all()]
 
         if not blocked_ids:
-            await callback_query.message.answer(
-                text=menu_text("Баны", "Никто не блокировал бота."),
-                reply_markup=kb,
+            # клиентов с ключами кнопка не удаляет нарочно; пустая выборка не значит «никто не блокировал»
+            total = (await session.execute(select(func.count()).select_from(BlockedUser))).scalar() or 0
+            text = (
+                f"Заблокировали бота: {total}. У всех есть ключи — удалять некого."
+                if total
+                else "Никто не блокировал бота."
             )
+            await callback_query.message.answer(text=menu_text("Баны", text), reply_markup=kb)
             return
 
         for user_id in blocked_ids:
