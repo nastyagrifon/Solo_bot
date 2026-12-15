@@ -485,7 +485,6 @@ def _balance_activity_union(uid: int | None, tg_id: int | None, success_only: bo
         .where(or_(*spend_refs) if spend_refs else literal(False))
         .where(SubscriptionEvent.event_type.in_(("created", "renewed", "addons")))
         .where(SubscriptionEvent.price_rub > 0)
-        .where(or_(SubscriptionEvent.source.is_(None), SubscriptionEvent.source != "backfill"))
     )
 
     return union_all(p, g, s).subquery()
