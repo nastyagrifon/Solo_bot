@@ -87,8 +87,13 @@ async def store_key(
     selected_price_rub: int | None = None,
     current_device_limit: int | None = None,
     current_traffic_limit: int | None = None,
+    event_type: str = "created",
 ):
-    """Сохраняет или обновляет ключ подписки."""
+    """Сохраняет или обновляет ключ подписки.
+
+    event_type — тип события для новой строки ключа: покупка пишет created,
+    перевыпуск — reissued, чтобы не попасть в ленту списаний.
+    """
     u = await resolve_user_optional(session, legacy_user_ref)
     if u is None:
         raise ValueError(f"Пользователь не найден для ключа: {legacy_user_ref}")
@@ -154,7 +159,7 @@ async def store_key(
 
             await record_subscription_event(
                 session,
-                event_type="created",
+                event_type=event_type,
                 user_id=uid,
                 tg_id=u.tg_id,
                 client_id=client_id,
