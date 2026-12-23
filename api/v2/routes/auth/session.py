@@ -1,3 +1,4 @@
+import base64
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
@@ -106,8 +107,28 @@ async def me(
     # кладём сюда настоящее имя клиента, а ACCOUNT_LABEL оставляем запасным:
     # у клиента без Telegram имени нет вовсе.
     data.display_name = first_name or username or ACCOUNT_LABEL
-    data.avatar_url = ACCOUNT_AVATAR
+    # Фото Telegram отдаёт наш же путь ниже, без него — силуэт.
+    data.avatar_url = ACCOUNT_AVATAR_PATH if getattr(identity, "tg_id", None) else ACCOUNT_AVATAR
     return data
+
+
+ACCOUNT_AVATAR_PATH = "/api/auth/me/avatar"
+
+
+@router.get("/me/avatar", include_in_schema=False)
+async def my_avatar(identity=Depends(verify_identity_token)):
+    """Фото профиля Telegram клиента байтами; ссылка Telegram с токеном бота наружу не уходит."""
+    from bot import bot
+
+    from utils.tg_avatar import tg_avatar_bytes
+
+    data = await tg_avatar_bytes(bot, getattr(identity, "tg_id", None))
+    headers = {"Cache-Control": "private, max-age=3600"}
+    if data:
+        return Response(content=data, media_type="image/jpeg", headers=headers)
+    # Нет фото — тот же силуэт, что и без Telegram, а не битая картинка.
+    svg = base64.b64decode(ACCOUNT_AVATAR.split(",", 1)[1])
+    return Response(content=svg, media_type="image/svg+xml", headers=headers)
 
 
 def _current_token_hash(request: Request) -> str | None:
