@@ -441,7 +441,6 @@ async def my_payments(
         .where(SubscriptionEvent.user_id == billing_user_id)
         .where(SubscriptionEvent.event_type.in_(("created", "renewed", "addons")))
         .where(SubscriptionEvent.price_rub > 0)
-        .where((SubscriptionEvent.source.is_(None)) | (SubscriptionEvent.source != "backfill"))
         .order_by(SubscriptionEvent.created_at.desc())
         .limit(safe_limit)
     )

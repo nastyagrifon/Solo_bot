@@ -974,6 +974,9 @@ async def create_vpn_key_headless(
         session=session,
         hwid_limit=device_limit,
         traffic_limit_bytes=traffic_limit_bytes,
+        selected_device_limit=selected_device_limit,
+        selected_traffic_limit_gb=selected_traffic_gb,
+        selected_price_rub=price_to_charge,
         is_trial=is_trial,
         reuse_existing=bool(forced_client_id and forced_email),
     )
