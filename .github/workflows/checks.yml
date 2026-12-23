@@ -63,3 +63,22 @@ jobs:
           done
           echo "зелёных наборов: $ok"
           test "$ok" -gt 0
+
+  # Слияние с main апстрима вместо dev приносит полторы тысячи чужих
+  # коммитов, и сравнение веток перестаёт показывать наши правки.
+  history:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Апстрим вливаем только из dev
+        run: |
+          set -eu
+          git fetch -q --no-tags https://github.com/Vladless/Solo_bot.git dev:refs/upstream/dev main:refs/upstream/main
+          git rev-list HEAD --not refs/upstream/dev | sort > /tmp/ours
+          git rev-list refs/upstream/main --not refs/upstream/dev | sort > /tmp/main_only
+          foreign=$(comm -12 /tmp/ours /tmp/main_only | wc -l)
+          echo "коммитов из main апстрима, которых нет в его dev: $foreign"
+          test "$foreign" -eq 0
