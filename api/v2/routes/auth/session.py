@@ -47,6 +47,7 @@ from database.models import (
     User,
     WebNotification,
 )
+from database.payments import utc_naive_to_moscow
 from database.referrals import get_referral_stats
 from database.web_notifications import count_unread_for_identity
 from logger import logger
@@ -415,8 +416,9 @@ async def my_payments(
             gift_key = -int(str(g.gift_id)[:8], 16)
         except (ValueError, TypeError):
             gift_key = 0
+        g_at = utc_naive_to_moscow(g.created_at)
         dated.append((
-            g.created_at,
+            g_at,
             MyPaymentItem(
                 id=gift_key,
                 payment_id=str(g.gift_id) if g.gift_id else None,
@@ -424,7 +426,7 @@ async def my_payments(
                 currency="RUB",
                 status="success",
                 provider="gift",
-                created_at=g.created_at.isoformat() if g.created_at else None,
+                created_at=g_at.isoformat() if g_at else None,
                 purpose="🎁 Подарочная подписка",
             ),
         ))
@@ -443,8 +445,9 @@ async def my_payments(
         .limit(safe_limit)
     )
     for ev in spend_rows.scalars().all():
+        ev_at = utc_naive_to_moscow(ev.created_at)
         dated.append((
-            ev.created_at,
+            ev_at,
             MyPaymentItem(
                 id=-(1_000_000_000 + int(ev.id)),
                 payment_id=str(ev.client_id) if ev.client_id else None,
@@ -452,7 +455,7 @@ async def my_payments(
                 currency="RUB",
                 status="success",
                 provider="spend",
-                created_at=ev.created_at.isoformat() if ev.created_at else None,
+                created_at=ev_at.isoformat() if ev_at else None,
                 purpose=spend_purposes.get(ev.event_type, "Списание"),
             ),
         ))

@@ -26,6 +26,17 @@ from logger import logger
 
 
 MOSCOW_TZ = timezone("Europe/Moscow")
+
+
+def utc_naive_to_moscow(dt: datetime | None) -> datetime | None:
+    """payments.created_at пишется в МСК, gifts и subscription_events — в UTC; лента сводит их в МСК."""
+    if dt is None:
+        return None
+    return timezone("UTC").localize(dt).astimezone(MOSCOW_TZ).replace(tzinfo=None)
+
+
+def _utc_col_to_moscow(col):
+    return func.timezone("Europe/Moscow", func.timezone("UTC", col))
 PAYMENT_CHECKOUT_SNAPSHOT = "payment_checkout_snapshot"
 PAYMENT_CHECKOUT_OPERATION = "payment_checkout_operation"
 
@@ -460,7 +471,7 @@ def _balance_activity_union(uid: int | None, tg_id: int | None, success_only: bo
     if tg_id is not None:
         gift_refs.append(and_(Gift.sender_user_id.is_(None), Gift.sender_tg_id == tg_id))
     g = select(
-        Gift.created_at.label("created_at"),
+        _utc_col_to_moscow(Gift.created_at).label("created_at"),
         cast(-func.coalesce(Gift.selected_price_rub, 0), Float).label("amount"),
         literal("gift").label("kind"),
         literal("gift").label("system"),
@@ -475,7 +486,7 @@ def _balance_activity_union(uid: int | None, tg_id: int | None, success_only: bo
         spend_refs.append(and_(SubscriptionEvent.user_id.is_(None), SubscriptionEvent.tg_id == tg_id))
     s = (
         select(
-            SubscriptionEvent.created_at.label("created_at"),
+            _utc_col_to_moscow(SubscriptionEvent.created_at).label("created_at"),
             cast(-SubscriptionEvent.price_rub, Float).label("amount"),
             literal("spend").label("kind"),
             SubscriptionEvent.event_type.label("system"),
