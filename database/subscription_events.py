@@ -28,10 +28,10 @@ _DEDUP_EVENT_TYPES = ("renewed", "created")
 _DEDUP_WINDOW_SEC = 120
 
 
-async def _already_recorded(session: AsyncSession, event_type: str, client_id, expiry_time) -> bool:
-    """Событие того же типа с тем же ключом и сроком уже записано."""
+async def _already_recorded(session: AsyncSession, event_type: str, client_id, expiry_time):
+    """Событие того же типа с тем же ключом и сроком, если уже записано."""
     if event_type not in _DEDUP_EVENT_TYPES or not client_id or expiry_time is None:
-        return False
+        return None
     try:
         since = datetime.utcnow() - timedelta(seconds=_DEDUP_WINDOW_SEC)
         for pending in session.new:
@@ -41,9 +41,9 @@ async def _already_recorded(session: AsyncSession, event_type: str, client_id, e
                 and pending.client_id == str(client_id)[:128]
                 and pending.expiry_time == expiry_time
             ):
-                return True
-        found = await session.scalar(
-            select(SubscriptionEvent.id)
+                return pending
+        return await session.scalar(
+            select(SubscriptionEvent)
             .where(
                 SubscriptionEvent.event_type == event_type,
                 SubscriptionEvent.client_id == str(client_id)[:128],
@@ -52,9 +52,8 @@ async def _already_recorded(session: AsyncSession, event_type: str, client_id, e
             )
             .limit(1)
         )
-        return found is not None
     except Exception:
-        return False
+        return None
 
 
 async def record_subscription_event(
@@ -75,7 +74,15 @@ async def record_subscription_event(
 ) -> None:
     """Сохраняет событие подписки без прерывания основной операции."""
     try:
-        if await _already_recorded(session, event_type, client_id, expiry_time):
+        found = await _already_recorded(session, event_type, client_id, expiry_time)
+        if found is not None:
+            # продление пишет событие дважды: сначала без цены, потом с ценой — цену не терять
+            if price_rub is not None and float(price_rub) > 0 and not found.price_rub:
+                found.price_rub = float(price_rub)
+                if found.tariff_id is None:
+                    found.tariff_id = tariff_id
+                if found.duration_days is None:
+                    found.duration_days = duration_days
             return
         add_result = session.add(
             SubscriptionEvent(
