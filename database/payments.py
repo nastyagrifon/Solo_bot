@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from pytz import timezone
-from sqlalchemy import Float, and_, cast, func, insert, literal, or_, select, union_all, update
+from sqlalchemy import Float, and_, case, cast, func, insert, literal, or_, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.client_origin import client_origin
@@ -33,6 +33,11 @@ def utc_naive_to_moscow(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     return timezone("UTC").localize(dt).astimezone(MOSCOW_TZ).replace(tzinfo=None)
+
+
+def subscription_event_moscow(ev: SubscriptionEvent) -> datetime | None:
+    """События backfill списаны с платежей, их время уже в МСК; остальные — в UTC."""
+    return ev.created_at if ev.source == "backfill" else utc_naive_to_moscow(ev.created_at)
 
 
 def _utc_col_to_moscow(col):
@@ -486,7 +491,10 @@ def _balance_activity_union(uid: int | None, tg_id: int | None, success_only: bo
         spend_refs.append(and_(SubscriptionEvent.user_id.is_(None), SubscriptionEvent.tg_id == tg_id))
     s = (
         select(
-            _utc_col_to_moscow(SubscriptionEvent.created_at).label("created_at"),
+            case(
+                (SubscriptionEvent.source == "backfill", SubscriptionEvent.created_at),
+                else_=_utc_col_to_moscow(SubscriptionEvent.created_at),
+            ).label("created_at"),
             cast(-SubscriptionEvent.price_rub, Float).label("amount"),
             literal("spend").label("kind"),
             SubscriptionEvent.event_type.label("system"),

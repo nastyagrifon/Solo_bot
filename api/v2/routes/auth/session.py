@@ -47,7 +47,7 @@ from database.models import (
     User,
     WebNotification,
 )
-from database.payments import utc_naive_to_moscow
+from database.payments import subscription_event_moscow, utc_naive_to_moscow
 from database.referrals import get_referral_stats
 from database.web_notifications import count_unread_for_identity
 from logger import logger
@@ -445,7 +445,7 @@ async def my_payments(
         .limit(safe_limit)
     )
     for ev in spend_rows.scalars().all():
-        ev_at = utc_naive_to_moscow(ev.created_at)
+        ev_at = subscription_event_moscow(ev)
         dated.append((
             ev_at,
             MyPaymentItem(
