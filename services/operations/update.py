@@ -459,4 +459,5 @@ async def update_subscription(
         selected_price_rub=selected_price_rub,
         current_device_limit=current_device_limit_db,
         current_traffic_limit=current_traffic_limit_db,
+        event_type="reissued",
     )
