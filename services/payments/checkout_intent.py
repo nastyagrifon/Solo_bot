@@ -9,12 +9,14 @@ from math import ceil
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.client_origin import client_origin
 from core.settings.modes_config import MODES_CONFIG
 from core.settings.tariffs_config import TARIFFS_CONFIG, normalize_tariff_config
 from core.settings.yookassa_autopay_config import YOOKASSA_AUTOPAY_CONFIG
 from database.access.resolution import UserId
 from database.coupons import check_coupon_usage, mark_coupon_used
 from database.keys import get_key_by_server, get_key_by_user_and_email, get_key_for_checkout, save_key_config_with_mode
+from database.subscription_events import record_subscription_event
 from database.tariffs import get_tariff_by_id
 from database.temporary_data import clear_temporary_data, get_temporary_data
 from database.users import get_balance, get_trial, update_balance
@@ -555,11 +557,12 @@ async def _apply_addons(session, user_id, data):
         if preserved_traffic is None:
             preserved_traffic = resolve_key_traffic_limit_gb(checkout_key_snapshot(key), tariff)
         traffic_limit_gb = int(preserved_traffic or 0)
+    expiry_time = max(int(data["new_expiry_time"]), normalize_expiry_ms(key.expiry_time))
     succeeded = await renew_key_in_cluster(
         cluster_id=key.server_id,
         email=key.email,
         client_id=key.client_id,
-        new_expiry_time=max(int(data["new_expiry_time"]), normalize_expiry_ms(key.expiry_time)),
+        new_expiry_time=expiry_time,
         total_gb=traffic_limit_gb,
         session=session,
         hwid_device_limit=int(data["target_device_limit"]),
@@ -585,5 +588,16 @@ async def _apply_addons(session, user_id, data):
         has_device_choice=bool(data["has_device_choice"]),
         has_traffic_choice=bool(data["has_traffic_choice"]),
         config_mode="pack" if data.get("pack_mode") else "addon",
+    )
+    await record_subscription_event(
+        session,
+        event_type="addons",
+        user_id=int(user_id),
+        client_id=key.client_id,
+        tariff_id=int(data["tariff_id"]),
+        server_id=key.server_id,
+        price_rub=float(data["cost"]),
+        expiry_time=expiry_time,
+        source=client_origin(),
     )
     return key.client_id

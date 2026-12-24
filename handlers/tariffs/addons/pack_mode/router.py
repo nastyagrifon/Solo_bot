@@ -8,6 +8,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.bootstrap import MODES_CONFIG
+from core.client_origin import client_origin
 from core.settings.tariffs_config import TARIFFS_CONFIG
 from database import (
     get_balance,
@@ -18,6 +19,7 @@ from database import (
 )
 from database.access.resolution import TelegramId, UserId
 from database.keys import lock_owned_key_for_operation, resolve_key_operation_owner
+from database.subscription_events import record_subscription_event
 from database.users import get_locked_balance
 from handlers.keys.view.payload import render_key_info, send_key_info
 from handlers.payments.fast_payment_flow import try_fast_payment_flow
@@ -480,6 +482,17 @@ async def handle_addons_confirm(callback: CallbackQuery, state: FSMContext, sess
                         has_traffic_choice=has_traffic_option,
                         config_mode="pack",
                         user_id=billing_uid,
+                    )
+                    await record_subscription_event(
+                        billing_session,
+                        event_type="addons",
+                        user_id=billing_uid,
+                        client_id=client_id,
+                        tariff_id=int(tariff_id),
+                        server_id=server_id,
+                        price_rub=float(extra_price),
+                        expiry_time=expiry_time,
+                        source=client_origin(),
                     )
 
             financial_applied = True
